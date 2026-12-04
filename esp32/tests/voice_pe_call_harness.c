@@ -149,7 +149,7 @@ void voice_hatch_refresh(void) {}
 
 /* ---- Muse's session and the call ---- */
 
-static int s_audio_calls, s_audio_while_muted, s_end_calls, s_polls;
+static int s_audio_calls, s_audio_while_muted, s_end_calls, s_finishes, s_polls;
 static bool s_ended;
 
 void muse_hatch_start(void) {}
@@ -164,6 +164,7 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms) { (void)pc
 bool muse_voice_call_ready(void) { return true; }
 void muse_voice_call_start(void) {}
 void muse_voice_call_end(void) { s_end_calls++; }
+void muse_voice_call_finish(void) { s_finishes++; }
 bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 {
     (void)pcm; (void)frames;
@@ -199,7 +200,7 @@ muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap)
 static void reset(void)
 {
     s_muted = s_read_muted = false;
-    s_reads = s_audio_calls = s_audio_while_muted = s_end_calls = s_polls = 0;
+    s_reads = s_audio_calls = s_audio_while_muted = s_end_calls = s_finishes = s_polls = 0;
     s_mute_on_read = s_mute_after_read = -1;
     s_ended = false;
     s_log[0] = '\0';
@@ -222,6 +223,7 @@ int main(int argc, char **argv)
     }
     run_call();
     assert(s_end_calls == 1);
+    assert(s_finishes == 1);   /* the call's buffers go back */
     assert(s_audio_while_muted == 0);
     assert(s_audio_calls == (which == 0 ? 3 : 4));   /* reads 2-4 (and 5) after READY on read 1 */
     assert(!strstr(s_log, "SECRET"));

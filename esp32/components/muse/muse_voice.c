@@ -1697,6 +1697,7 @@ static void run_call(bool ptt, size_t waking_chunks)
             muse_audio_write(out, n);
         }
     }
+    muse_voice_call_finish();   /* its buffers go back once the session is done with it too */
     muse_audio_write(silence, MUSE_AUDIO_CHUNK);
     muse_wakeword_set_ptt_turn(false);
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC

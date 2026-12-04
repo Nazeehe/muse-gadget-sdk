@@ -80,6 +80,14 @@ void muse_voice_call_set_talking(bool held);
 /* Hangs up the current call. */
 void muse_voice_call_end(void);
 /*
+ * The voice task is done with the call it started last: its ENDED read and
+ * its tail played, or given up on. From here on _audio takes nothing and
+ * _read returns nothing until the next start. The call's buffers (about
+ * 700 KB of PSRAM, made by the start) go back once the session is done with
+ * the call too, so an idle gadget leaves that memory to its apps.
+ */
+void muse_voice_call_finish(void);
+/*
  * Mic audio for the call, 16 kHz mono, as it's captured. False if it was
  * dropped. In a push-to-talk call it's taken only while held (and not while
  * Muse holds the input), from the press on, before the call is live too:
@@ -133,6 +141,13 @@ bool muse_voice_call_working(void);
  * its device, or "" if unknown. Called on the session task, whose stack is in
  * PSRAM: it must not read flash. */
 const char *muse_voice_call_device_id(void);
+
+/* Provided by the app: a call is short of `bytes` of PSRAM for its buffers.
+ * Asks whatever holds PSRAM it can give back (the running app) to let go of
+ * it, without waiting: true when it asked, and the memory comes back within
+ * moments; false when nothing can give any back. Called on the session task,
+ * whose stack is in PSRAM: it must not read flash. */
+bool muse_voice_call_make_room(size_t bytes);
 
 #ifdef __cplusplus
 }

@@ -66,7 +66,7 @@ void muse_wakeword_status(muse_wakeword_status_t *out) { *out = (muse_wakeword_s
 struct test_queue { muse_input_event_t items[64]; int n; } queue;
 /* 70-89 run the whole voice loop; 90 and up are unit scenarios again. */
 #define VOICE_LOOP (scenario>=70 && scenario<90)
-static int scenario, frame, starts, ends, allocations, notes, writes, delivered, tail_reads;
+static int scenario, frame, starts, finishes, ends, allocations, notes, writes, delivered, tail_reads;
 static int64_t clock_us;
 static float ring_values[32];
 static int ring_count, reply_step;
@@ -285,6 +285,7 @@ void muse_voice_call_end(void) {
     assert(!input_context);
     ++ends; need_end=true; held=false;
 }
+void muse_voice_call_finish(void) { assert(!input_context); ++finishes; }
 bool muse_voice_call_working(void) { return working; }
 void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
     *s=(muse_voice_call_ptt_status_t){.connecting=!ready_event,.live=ready_event,.talking=held,
@@ -1234,7 +1235,7 @@ int main(int argc,char **argv) {
         post(MUSE_PTT_DOWN,false);
         assert(got_event(MUSE_PTT_DOWN) && s_press_input_epoch==1);
         run_call(true,0);
-        assert(starts==2 && delivered>before && !muse_voice_in_call());
+        assert(starts==2 && finishes==2 && delivered>before && !muse_voice_in_call());
         return 0;
     }
     if(scenario==34) {
@@ -1292,11 +1293,11 @@ int main(int argc,char **argv) {
     if(scenario==16) {
         muse_voice_shutdown(0);
         run_call(true, 0);
-        assert(!starts && !muse_voice_in_call());
+        assert(!starts && !finishes && !muse_voice_in_call());
         return 0;
     }
     run_call(scenario!=5 && scenario!=42, 0);
-    assert(starts==1 && !muse_voice_in_call() && !muse_voice_ptt_call());
+    assert(starts==1 && finishes==1 && !muse_voice_in_call() && !muse_voice_ptt_call());
     assert(level==0 && !allocations && !notes);
     if(scenario==1) {
         assert(mic_at[1] && mic_at[2] && !level_at[1]); /* startup buffered, not live */
@@ -1331,7 +1332,7 @@ int main(int argc,char **argv) {
         frame=0; ready_event=ended_event=false;
         scenario=6;
         run_call(true, 0);
-        assert(starts==2 && !muse_voice_in_call() && !muse_voice_call_label());
+        assert(starts==2 && finishes==2 && !muse_voice_in_call() && !muse_voice_call_label());
     }
 #endif
     free(s_pre);

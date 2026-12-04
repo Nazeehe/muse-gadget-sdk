@@ -58,6 +58,7 @@
 #endif
 #if CONFIG_MUSE_APPS
 #include "apps_link.h"
+#include "muse_lua_apps.h"
 #endif
 
 static const char *TAG = "link.muse";
@@ -837,5 +838,15 @@ void muse_glue_led_state(led_state_t state) {
 // The call names Link's node as its device (a RAM string set at boot).
 const char *muse_voice_call_device_id(void) {
     return identity_node_id();
+}
+
+// A call short of PSRAM for its buffers: the running app gives its memory back.
+bool muse_voice_call_make_room(size_t bytes) {
+    (void)bytes;
+#if CONFIG_MUSE_APPS
+    return muse_apps_yield_memory();
+#else
+    return false;
+#endif
 }
 #endif

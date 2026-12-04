@@ -29,10 +29,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "host_compat.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/stream_buffer.h"
@@ -54,6 +56,35 @@ struct fake_stream {
 
 static int64_t s_now = 1000000;
 static uint32_t s_rand = 1;
+
+/* PSRAM as the call sees it: every block it holds (its heap allocations and
+ * stream buffers), and what a running app holds (s_app_bytes). Free is
+ * s_heap_cap less both; an allocation that doesn't fit fails. */
+static std::map<const void *, size_t> s_blocks;
+static size_t s_heap_used, s_heap_cap, s_app_bytes;
+static bool s_app_ending;      /* asked to make room: the app's memory is back at the next poll */
+static bool s_app_gives;       /* the app ends when asked (else it holds on) */
+static int s_room_asks;
+static size_t s_room_asked;    /* the shortfall the last ask named */
+
+static bool heap_room(size_t n)
+{
+    return s_heap_used + s_app_bytes + n <= s_heap_cap;
+}
+
+static void heap_count(const void *p, size_t n)
+{
+    s_blocks[p] = n;
+    s_heap_used += n;
+}
+
+static void heap_uncount(const void *p)
+{
+    auto it = s_blocks.find(p);
+    assert(it != s_blocks.end());   /* never a block the call didn't make, nor one twice */
+    s_heap_used -= it->second;
+    s_blocks.erase(it);
+}
 
 extern "C" {
 QueueHandle_t xQueueCreateWithCaps(size_t length, size_t item, uint32_t)
@@ -83,7 +114,18 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t)
 
 StreamBufferHandle_t xStreamBufferCreateWithCaps(size_t size, size_t, uint32_t)
 {
-    return new fake_stream{ size, {} };
+    if (!heap_room(size)) {
+        return nullptr;
+    }
+    fake_stream *s = new fake_stream{ size, {} };
+    heap_count(s, size);
+    return s;
+}
+
+void vStreamBufferDeleteWithCaps(StreamBufferHandle_t s)
+{
+    heap_uncount(s);
+    delete s;
 }
 
 size_t xStreamBufferSend(StreamBufferHandle_t s, const void *data, size_t len, TickType_t)
@@ -116,7 +158,30 @@ size_t xStreamBufferBytesAvailable(StreamBufferHandle_t s)
 
 void *heap_caps_malloc_prefer(size_t size, size_t, ...)
 {
-    return malloc(size);
+    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+}
+
+void *heap_caps_malloc(size_t size, uint32_t)
+{
+    if (!heap_room(size)) {
+        return nullptr;
+    }
+    void *p = malloc(size);
+    heap_count(p, size);
+    return p;
+}
+
+void heap_caps_free(void *p)
+{
+    if (p) {
+        heap_uncount(p);
+        free(p);
+    }
+}
+
+size_t heap_caps_get_free_size(uint32_t)
+{
+    return s_heap_cap - s_heap_used - s_app_bytes;
 }
 
 void esp_fill_random(void *buf, size_t len)
@@ -155,6 +220,17 @@ void muse_hatch_tail_words(const char *src, char *out, size_t cap)
 const char *muse_voice_call_device_id(void)
 {
     return "homelink-00a1b2";
+}
+
+bool muse_voice_call_make_room(size_t bytes)
+{
+    s_room_asks++;
+    s_room_asked = bytes;
+    if (!s_app_bytes) {
+        return false;   /* nothing holds memory it could give back */
+    }
+    s_app_ending = s_app_gives;
+    return true;
 }
 
 /* ---- The session ---- */
@@ -291,10 +367,20 @@ static int64_t end_call_id(void)
     return 0;
 }
 
+/* An app asked to make room has ended by the next poll, and its memory is free. */
+static void app_ends(void)
+{
+    if (s_app_ending) {
+        s_app_bytes = 0;
+        s_app_ending = false;
+    }
+}
+
 static void poll(int n = 1, int64_t step_us = 2000)
 {
     for (int i = 0; i < n; i++) {
         s_now += step_us;
+        app_ends();
         assert(muse_voice_call_poll());
     }
 }
@@ -478,6 +564,10 @@ static void reset_world(void)
     s_open.clear();
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
+    s_app_bytes = 0;
+    s_app_ending = false;
+    s_app_gives = true;
+    s_room_asks = 0;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -2936,9 +3026,202 @@ static void hands_free_early_media_and_keep_cap(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* ---- The call's buffers: held only while a call needs them ---- */
+
+#define IO_BYTES (16000 * 2 * 6 + 16000 * 2 * 4)   /* the start buffer and the reply buffer */
+
+/* What the call holds beyond what it keeps from init (the turn table, the reply gate). */
+static size_t s_idle_heap;
+
+static size_t call_bytes(void)
+{
+    return s_heap_used - s_idle_heap;
+}
+
+/* Hands-free: the start makes both halves, the session's half goes back once
+ * it is idle, the voice task's once it has finished too; the next call makes
+ * them again, and mic audio left behind in the old start buffer is no part
+ * of it. */
+static void buffers_per_call(void)
+{
+    s_idle_heap = s_heap_used;
+    assert(s_idle_heap < 64 * 1024);
+    int64_t id = live_call();
+    assert(call_bytes() >= 700 * 1000);
+    mic(16000);
+    poll(100, 10000);
+    assert(count("send", id) == 25);
+    mic(3200);                          /* said as the call hangs up: never read */
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(call_bytes() >= IO_BYTES && call_bytes() < IO_BYTES + 1024);   /* the voice task still has its half */
+    read_all();
+    int wakes = s_wakes;
+    muse_voice_call_finish();
+    assert(s_wakes > wakes);            /* the session gives them back without waiting for its next turn */
+    int16_t pcm[320] = {};
+    bool flushed;
+    assert(!muse_voice_call_audio(pcm, 320) && muse_voice_call_read(pcm, 320, &flushed) == 0);
+    poll();
+    assert(call_bytes() == 0);
+    int64_t again = live_call();
+    assert(call_bytes() >= 700 * 1000);
+    mic(16000);
+    poll(100, 10000);
+    assert(count("send", again) == 25);   /* the new start buffer's count picks up where the old one's ended */
+    muse_voice_call_end();
+    serve_ending(again);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0);
+    print_ops("buffers_per_call");
+}
+
+/* Push-to-talk: held audio after the buffers went back and were made again
+ * goes up whole. */
+static void ptt_buffers_per_call(void)
+{
+    s_idle_heap = s_heap_used;
+    int64_t id = ptt_live_call();
+    ptt_hang_up(id);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0);
+    muse_voice_call_start_ptt();
+    assert(call_bytes() >= IO_BYTES);   /* the start buffer is there for the press at once */
+    assert(held(16000) == 16000);
+    poll();
+    id = media_id();
+    make_live(id);
+    muse_voice_call_set_talking(false);
+    poll(300, 10000);
+    size_t loud = 0;
+    for (int p : append_peaks(id)) {
+        loud += p > 1000;
+    }
+    assert(loud == 25 || loud == 26);
+    ptt_hang_up(id);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0);
+}
+
+/* The voice task gave up waiting (its finish before the call's end): the
+ * session keeps everything until its end-call is answered, then gives it all
+ * back. A start between ENDED and the finish keeps the buffers it has. */
+static void finish_before_the_end(void)
+{
+    s_idle_heap = s_heap_used;
+    int64_t id = live_call();
+    size_t held_bytes = call_bytes();
+    muse_voice_call_end();
+    poll();
+    muse_voice_call_finish();
+    poll(3);
+    assert(call_bytes() == held_bytes);   /* ending: the end-call is out */
+    serve_ending(id);
+    poll();
+    assert(call_bytes() == 0);
+    reset_world();
+    id = live_call();
+    held_bytes = call_bytes();
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    int64_t next = live_call();           /* no finish in between */
+    assert(next != id && call_bytes() == held_bytes);
+    muse_voice_call_end();
+    serve_ending(next);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0);
+}
+
+/* Too little PSRAM for the start buffers (the call must leave 512 KB free):
+ * nothing is made or sent, the call ends at once and says so, and what holds
+ * memory is asked to give it back; with room, the next call goes. */
+static void no_room_for_the_call(void)
+{
+    s_idle_heap = s_heap_used;
+    s_heap_cap = s_heap_used + IO_BYTES + 512 * 1024 - 1;
+    muse_voice_call_start();
+    assert(call_bytes() == 0);
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "NOT ENOUGH MEMORY - TRY AGAIN"));
+    assert(count("media") == 0 && s_room_asks == 1);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0 && !muse_voice_call_busy());
+    s_heap_cap = 8u << 20;
+    int64_t id = live_call();
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0);
+}
+
+/* An app holds the memory the session's half needs: the call asks it to end,
+ * waits for its memory, and goes on; held audio waits meanwhile. */
+static void room_from_the_app(void)
+{
+    s_idle_heap = s_heap_used;
+    s_heap_cap = s_heap_used + 1830 * 1024;
+    s_app_bytes = 700 * 1024;           /* the start buffers fit beside it; the rest doesn't */
+    muse_voice_call_start_ptt();
+    assert(held(16000) == 16000);
+    poll();
+    assert(s_room_asks == 1 && s_room_asked > 0 && count("media") == 0);
+    poll();                             /* the app has ended */
+    int64_t id = media_id();
+    assert(id && s_app_bytes == 0);
+    make_live(id);
+    muse_voice_call_set_talking(false);
+    poll(300, 10000);
+    size_t loud = 0;
+    for (int p : append_peaks(id)) {
+        loud += p > 1000;
+    }
+    assert(loud == 25 || loud == 26);
+    ptt_hang_up(id);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0 && s_room_asks == 1);
+}
+
+/* The app doesn't give its memory back (or nothing could): after the wait
+ * the call ends, saying why, and gives back the start buffers too. */
+static void room_never_comes(void)
+{
+    s_idle_heap = s_heap_used;
+    s_heap_cap = s_heap_used + 1830 * 1024;
+    s_app_bytes = 700 * 1024;
+    s_app_gives = false;
+    muse_voice_call_start_ptt();
+    poll();
+    poll(90, 10000);                    /* 0.9 s: still waiting */
+    char text[96];
+    assert(next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE && count("media") == 0);
+    poll(120, 10000);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "NOT ENOUGH MEMORY - TRY AGAIN"));
+    assert(count("media") == 0 && s_room_asks == 1);
+    muse_voice_call_finish();
+    poll();
+    assert(call_bytes() == 0 && !muse_voice_call_busy());
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+    s_heap_cap = 8u << 20;
     assert(muse_voice_call_init());
     assert(muse_voice_call_ready());
     void (*const cases[])(void) = { happy, barge_in, hold, rejected, dropped_before_head, post_head_error,
@@ -2957,7 +3240,9 @@ int main(int argc, char **argv)
                                     ptt_stop_discards_ineligible, ptt_stop_paced_ack_only, ptt_stop_paced_ack_eof,
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
-                                    hands_free_interrupted_settle, hands_free_early_media_and_keep_cap };
+                                    hands_free_interrupted_settle, hands_free_early_media_and_keep_cap,
+                                    buffers_per_call, ptt_buffers_per_call, finish_before_the_end,
+                                    no_room_for_the_call, room_from_the_app, room_never_comes };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

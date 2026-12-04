@@ -322,6 +322,7 @@ static void run_call(void) {
             if (pressed_again(pdMS_TO_TICKS(40))) break;
         }
     }
+    muse_voice_call_finish();   // its buffers go back once the session is done with it too
     voice_player_stop();
     led_status_set_voice(LED_VOICE_IDLE);
 }

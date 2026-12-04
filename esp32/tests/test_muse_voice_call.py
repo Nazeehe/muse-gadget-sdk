@@ -346,7 +346,9 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_end_mid_pump', 'ptt_stop_drains_deferred', 'ptt_stop_discards_ineligible',
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
-             'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap']
+             'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap',
+             'buffers_per_call', 'ptt_buffers_per_call', 'finish_before_the_end', 'no_room_for_the_call',
+             'room_from_the_app', 'room_never_comes']
 
     @classmethod
     def setUpClass(cls):
@@ -493,6 +495,25 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_stop_queued_playback_keeps_all_interruption_fences(self):
         self.run_case('ptt_stop_paced_interrupts')
+
+    def test_buffers_are_held_only_while_a_call_needs_them(self):
+        ops = self.run_case('buffers_per_call')
+        self.assertEqual(len([o for o in ops if o['op'] == 'media']), 2)
+
+    def test_ptt_held_audio_after_the_buffers_were_made_again(self):
+        self.run_case('ptt_buffers_per_call')
+
+    def test_buffers_wait_for_both_sides_to_finish(self):
+        self.run_case('finish_before_the_end')
+
+    def test_a_call_without_room_ends_at_once_and_says_so(self):
+        self.run_case('no_room_for_the_call')
+
+    def test_a_call_waits_for_the_app_it_asked_for_room(self):
+        self.run_case('room_from_the_app')
+
+    def test_a_call_whose_room_never_comes_ends(self):
+        self.run_case('room_never_comes')
 
     def test_ptt_first_start_on_a_filled_heap(self):
         # A fresh process whose first act is a push-to-talk start: the reply

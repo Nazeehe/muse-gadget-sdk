@@ -28,6 +28,19 @@
  * same way: the session stops writing reply audio and bumps s_flush_req; the
  * voice task, the buffer's reader, empties it and acks.
  *
+ * The call's buffers (about 700 KB of PSRAM) are held only while calls need
+ * them, so an idle gadget leaves that memory to its apps. The voice task's
+ * start makes the two stream buffers (the held-audio start buffer must be
+ * there at the press) and holds them until muse_voice_call_finish; the
+ * session makes its own line, audio and reply rings when a call begins.
+ * Once the voice task has finished and the session is idle, the session
+ * gives all of it back. s_kit_lock orders the voice task's making and
+ * finishing with the session's giving back; between those each task reads
+ * only its own copies of the two handles. A call leaves CALL_ROOM of PSRAM
+ * free at least: short of that, the session asks the app to give back what
+ * it holds (muse_voice_call_make_room) and waits a little for it, then ends
+ * the call, saying why, rather than leave LVGL, Wi-Fi and TLS too little.
+ *
  * A call the session couldn't confirm ending (its connection dropped first,
  * or Muse didn't confirm the end-call) may outlive the connection on Muse's
  * side, where another connection can take it over during the disconnect
@@ -63,6 +76,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_APP_VIEW
@@ -88,6 +102,16 @@ static const char *TAG = "muse_call";
  * carried over from the frame before. Base64 of 24 kHz PCM16 comes out at half
  * its length as 16 kHz PCM16; 1 KB covers the resampler's rounding. */
 #define OUT_ROOM ((MUSE_SESSION_FRAME_MAX + MUSE_VC_LINE_MAX) / 2 + 1024)
+/* What a call holds while it runs: the voice task's two stream buffers, and
+ * the session's line, decode and PCM buffers and its two reply rings. */
+#define CALL_IO_BYTES (CALL_IN_BYTES + CALL_OUT_BYTES)
+#define CALL_SESSION_BYTES (MUSE_VC_LINE_MAX + DEC_BYTES + OUT_SAMPLES * sizeof(int16_t) + 2 * DEFER_SAMPLES * sizeof(int16_t))
+/* PSRAM a call leaves free beside its buffers: LVGL's working memory (it
+ * aborts when it can't allocate), Wi-Fi's and TLS's buffers, and what the
+ * session grows by during a turn. */
+#define CALL_ROOM (512 * 1024)
+#define CALL_ROOM_WAIT_US (2 * 1000000LL)      /* for an app to end and give its memory back */
+#define NO_ROOM_CAPTION "NOT ENOUGH MEMORY - TRY AGAIN"
 #define END_BODY_MAX 160
 #define CLEANUP_TRIES 3                        /* end-call sends for a lost call, in all */
 #define CLEANUP_ANSWER_US (10 * 1000000LL)     /* each one's wait for an answer */
@@ -139,7 +163,13 @@ struct call_ev_t {
 /* Shared with the voice task. */
 static bool s_inited;
 static QueueHandle_t s_events;
-static StreamBufferHandle_t s_in, s_out;
+/* The call's two stream buffers: made by the voice task's start, given back
+ * by the session. Under s_kit_lock, with s_kit_borrowed: the voice task is
+ * between a start and its finish, and the session leaves them alone. */
+static SemaphoreHandle_t s_kit_lock;
+static StaticSemaphore_t s_kit_lock_buf;
+static StreamBufferHandle_t s_kit_in, s_kit_out;
+static bool s_kit_borrowed;
 static std::atomic<uint32_t> s_gen{0};             /* the voice task's current call (its start's number) */
 static start_rec_t s_starts[START_RING];           /* by generation */
 static std::atomic<uint32_t> s_end_gen{0};         /* the call the voice task last hung up */
@@ -155,6 +185,7 @@ static std::atomic<uint32_t> s_in_written{0};      /* bytes the voice task put i
 static bool v_call, v_ptt, v_talking, v_overflow;   /* v_call: a call, until its ENDED is read */
 static uint32_t v_press;             /* the last press number */
 static uint32_t v_press_told;        /* the press read() last reported as a flush */
+static StreamBufferHandle_t v_in, v_out;   /* the voice task's copies, from a start to its finish */
 
 /* Session task only. */
 /* The large buffers below live in PSRAM: only tasks touch them, and internal
@@ -167,10 +198,15 @@ static int64_t s_media_id, s_end_id;
 static uint32_t s_acts;              /* actions waiting for the next poll */
 static int64_t s_stop_drain_until;   /* accepted playback, independent of the closed media stream */
 static bool s_stop_ended;            /* network ended; notify the voice task after the bounded drain */
+static StreamBufferHandle_t s_in, s_out;   /* the session's copies, from taking a start to giving them back */
 static muse_vc_lines_t s_lines;
+/* The session's own buffers for a call (CALL_SESSION_BYTES, with the rings'
+ * below): made when it begins, given back when the session is idle. */
 static char *s_line_buf;
 static uint8_t *s_dec;
 static int16_t *s_pcm;
+static uint32_t s_room_gen;          /* the start the session last looked for room for */
+static int64_t s_room_until;         /* it waits for an app's memory until then */
 static muse_vc_resampler_t s_down;
 EXT_RAM_BSS_ATTR static muse_vc_uplink_t s_up;
 EXT_RAM_BSS_ATTR static char s_append[MUSE_VC_APPEND_MAX];
@@ -234,6 +270,28 @@ static int64_t now_us(void)
 static void *big_alloc(size_t n)
 {
     return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+}
+
+/* PSRAM only: a call's buffers never take internal RAM, which Wi-Fi needs. */
+static void *call_alloc(size_t n)
+{
+    return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+static size_t psram_free(void)
+{
+    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+}
+
+/* Reply audio queued for the voice task, and room for more (none without the buffer). */
+static size_t out_bytes(void)
+{
+    return s_out ? xStreamBufferBytesAvailable(s_out) : 0;
+}
+
+static size_t out_space(void)
+{
+    return s_out ? xStreamBufferSpacesAvailable(s_out) : 0;
 }
 
 /* ---- To the voice task ---- */
@@ -418,7 +476,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         (acts & (MUSE_VC_ACT_HALF_CLOSE | MUSE_VC_ACT_ENDED))) {
         if (!s_stop_drain_until) s_stop_drain_until = now + s_call.limits.drain_us;
         if ((acts & MUSE_VC_ACT_ENDED) && now < s_stop_drain_until &&
-            (s_defer.len || xStreamBufferBytesAvailable(s_out))) {
+            (s_defer.len || out_bytes())) {
             s_stop_ended = true;
             acts &= ~MUSE_VC_ACT_ENDED;
         }
@@ -523,7 +581,7 @@ static uint32_t in_limit(void)
 static size_t in_receive(void *buf, size_t cap)
 {
     int32_t room = (int32_t)(in_limit() - s_in_read);
-    if (room <= 0) {
+    if (room <= 0 || !s_in) {
         return 0;
     }
     size_t got = xStreamBufferReceive(s_in, buf, cap < (size_t)room ? cap : (size_t)room, 0);
@@ -630,6 +688,9 @@ static bool ptt_playable(void)
 
 static void out_write(const int16_t *pcm, size_t n)
 {
+    if (!s_out) {
+        return;
+    }
     xStreamBufferSend(s_out, pcm, n * sizeof(int16_t), 0);
     if (muse_vc_peak(pcm, n) >= MUSE_VC_AUDIBLE_PEAK) {
         s_st |= ST_REPLY_AUDIO;
@@ -642,7 +703,7 @@ static void defer_flush(void)
     while (s_defer.len && ptt_playable()) {
         const int16_t *p;
         size_t n = ring_peek(&s_defer, &p);
-        size_t room = xStreamBufferSpacesAvailable(s_out) / sizeof(int16_t);
+        size_t room = out_space() / sizeof(int16_t);
         n = n < room ? n : room;
         if (!n) {
             return;
@@ -733,7 +794,7 @@ static void publish(void)
             }
         }
         if ((connecting || s_call.state == MUSE_VC_LIVE) &&
-            (s_talk || s_tail_left || xStreamBufferBytesAvailable(s_in) || s_mic_off < s_mic_len)) {
+            (s_talk || s_tail_left || (s_in && xStreamBufferBytesAvailable(s_in)) || s_mic_off < s_mic_len)) {
             st |= ST_SENDING;
         }
     }
@@ -826,7 +887,7 @@ static void play(const muse_vc_event_t &ev, int64_t now)
             return;
         }
         defer_flush();
-        if (ptt_playable() && !s_defer.len && xStreamBufferSpacesAvailable(s_out) >= bytes) {
+        if (ptt_playable() && !s_defer.len && out_space() >= bytes) {
             out_write(s_pcm, (size_t)n);
             s_frames_out++;
         } else if (!ring_push(&s_defer, s_pcm, (size_t)n)) {
@@ -838,7 +899,7 @@ static void play(const muse_vc_event_t &ev, int64_t now)
         }
         return;
     }
-    if (xStreamBufferSpacesAvailable(s_out) < bytes) {
+    if (out_space() < bytes) {
         s_dropped_audio++;
         return;
     }
@@ -1055,14 +1116,117 @@ static bool pump_mic(int64_t now)
     return true;
 }
 
+/* ---- The call's buffers ---- */
+
+/* The session's own buffers for a call: all of them, or none. */
+static bool session_kit_make(void)
+{
+    if (s_line_buf) {
+        return true;
+    }
+    s_line_buf = static_cast<char *>(call_alloc(MUSE_VC_LINE_MAX));
+    s_dec = static_cast<uint8_t *>(call_alloc(DEC_BYTES));
+    s_pcm = static_cast<int16_t *>(call_alloc(OUT_SAMPLES * sizeof(int16_t)));
+    s_defer.buf = static_cast<int16_t *>(call_alloc(DEFER_SAMPLES * sizeof(int16_t)));
+    s_wait.buf = static_cast<int16_t *>(call_alloc(DEFER_SAMPLES * sizeof(int16_t)));
+    if (s_line_buf && s_dec && s_pcm && s_defer.buf && s_wait.buf) {
+        return true;
+    }
+    heap_caps_free(s_line_buf);
+    heap_caps_free(s_dec);
+    heap_caps_free(s_pcm);
+    heap_caps_free(s_defer.buf);
+    heap_caps_free(s_wait.buf);
+    s_line_buf = nullptr;
+    s_dec = nullptr;
+    s_pcm = nullptr;
+    s_defer.buf = s_wait.buf = nullptr;
+    return false;
+}
+
+enum room_t { ROOM_OK, ROOM_WAIT, ROOM_NONE };
+
+/*
+ * Whether the start s_pending_gen names has its buffers, the session's made
+ * here, with CALL_ROOM still free beside them. Short of room, the app is
+ * asked once to give back what it holds, and the start waits for it up to
+ * CALL_ROOM_WAIT_US (ROOM_WAIT: held audio waits in s_in meanwhile). With no
+ * start buffers (the voice task's start had no room for them) it doesn't
+ * wait: that call can't take its audio, so it ends, and the next one has
+ * the room the app gave back.
+ */
+static room_t make_room(int64_t now)
+{
+    size_t free_now = psram_free();
+    size_t need = (s_in ? 0 : CALL_IO_BYTES) + (s_line_buf ? 0 : CALL_SESSION_BYTES) + CALL_ROOM;
+    if (s_in && (s_line_buf || (free_now >= need && session_kit_make()))) {
+        return ROOM_OK;
+    }
+    if (s_room_gen != s_pending_gen) {
+        s_room_gen = s_pending_gen;
+        bool asked = muse_voice_call_make_room(need > free_now ? need - free_now : 0);
+        ESP_LOGW(TAG, "no room for a call: %u KB free, %u KB needed%s", (unsigned)(free_now / 1024),
+                 (unsigned)(need / 1024), asked ? "; asked the app to make room" : "");
+        s_room_until = asked && s_in ? now + CALL_ROOM_WAIT_US : now;
+    }
+    return now < s_room_until ? ROOM_WAIT : ROOM_NONE;
+}
+
+/* The session is done with every call it took: its own buffers go back, and
+ * the two stream buffers too once the voice task has finished with its call.
+ * What the old start buffer still held goes with it, so its count is read to
+ * the end: the next start's audio begins at a byte that will be written. */
+static void kit_release(void)
+{
+    if ((!s_in && !s_line_buf) || s_call.state != MUSE_VC_IDLE || s_pending_gen || s_stop_ended ||
+        s_gen.load() != s_taken_gen) {
+        return;
+    }
+    size_t gave = 0;
+    if (s_line_buf) {
+        defer_clear();
+        heap_caps_free(s_line_buf);
+        heap_caps_free(s_dec);
+        heap_caps_free(s_pcm);
+        heap_caps_free(s_defer.buf);
+        heap_caps_free(s_wait.buf);
+        s_line_buf = nullptr;
+        s_dec = nullptr;
+        s_pcm = nullptr;
+        s_defer.buf = s_wait.buf = nullptr;
+        gave += CALL_SESSION_BYTES;
+    }
+    if (s_in) {
+        xSemaphoreTake(s_kit_lock, portMAX_DELAY);
+        if (!s_kit_borrowed) {
+            vStreamBufferDeleteWithCaps(s_kit_in);
+            vStreamBufferDeleteWithCaps(s_kit_out);
+            s_kit_in = s_kit_out = nullptr;
+            s_in = s_out = nullptr;
+            s_in_read = s_in_written.load();   /* the voice task has stopped writing: its finish came first */
+            gave += CALL_IO_BYTES;
+        }
+        xSemaphoreGive(s_kit_lock);
+    }
+    if (gave) {
+        ESP_LOGI(TAG, "buffers: %u KB given back, %u KB free%s", (unsigned)(gave / 1024), (unsigned)(psram_free() / 1024),
+                 s_in ? " (the start buffers once the voice task finishes)" : "");
+    }
+}
+
 /* ---- Starting ---- */
 
-static bool begin_call(uint32_t gen)
+static bool begin_call(uint32_t gen, bool room)
 {
     s_pending_gen = 0;
     s_call_gen = gen;
     s_stop_drain_until = 0;
     s_stop_ended = false;
+    if (!room) {
+        ESP_LOGW(TAG, "call not started: no room for its buffers (%u KB free)", (unsigned)(psram_free() / 1024));
+        emit(MUSE_VOICE_CALL_EV_ENDED, NO_ROOM_CAPTION);
+        return true;
+    }
     if (!muse_session_call_connect()) {
         emit(MUSE_VOICE_CALL_EV_ENDED, muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return true;
@@ -1131,15 +1295,9 @@ bool muse_voice_call_init(void)
     }
     muse_vc_call_init(&s_call, &limits, s_turns);
     s_events = xQueueCreateWithCaps(16, sizeof(call_ev_t), MALLOC_CAP_SPIRAM);
-    s_in = xStreamBufferCreateWithCaps(CALL_IN_BYTES, 1, MALLOC_CAP_SPIRAM);
-    s_out = xStreamBufferCreateWithCaps(CALL_OUT_BYTES, 1, MALLOC_CAP_SPIRAM);
-    s_line_buf = static_cast<char *>(big_alloc(MUSE_VC_LINE_MAX));
-    s_dec = static_cast<uint8_t *>(big_alloc(DEC_BYTES));
-    s_pcm = static_cast<int16_t *>(big_alloc(OUT_SAMPLES * sizeof(int16_t)));
     s_gate = static_cast<muse_vc_reply_gate_t *>(big_alloc(sizeof(muse_vc_reply_gate_t)));
-    s_defer.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
-    s_wait.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
-    if (!s_events || !s_in || !s_out || !s_line_buf || !s_dec || !s_pcm || !s_gate || !s_defer.buf || !s_wait.buf) {
+    s_kit_lock = xSemaphoreCreateMutexStatic(&s_kit_lock_buf);
+    if (!s_events || !s_gate || !s_kit_lock) {
         ESP_LOGE(TAG, "no memory for calls");
         return false;   /* muse_voice_call_ready() stays false */
     }
@@ -1158,6 +1316,10 @@ static void take_commands(int64_t now)
         uint32_t in_from = r.in_from.load(), press = r.press.load();
         bool ptt = r.ptt.load();
         if (s_gen.load() == gen) {   /* else it's being rewritten: next pass */
+            xSemaphoreTake(s_kit_lock, portMAX_DELAY);
+            s_in = s_kit_in;   /* the start made them, or kept the ones it had (NULL: no room) */
+            s_out = s_kit_out;
+            xSemaphoreGive(s_kit_lock);
             if (s_call.state != MUSE_VC_IDLE) {
                 take(muse_vc_call_hang_up(&s_call, MUSE_VC_END_LOCAL, now));   /* a new call replaces it */
             }
@@ -1231,20 +1393,26 @@ bool muse_voice_call_poll(void)
                 return pump_mic(now_us());
             }
         }
-        if (!begin_call(s_pending_gen)) {
+        room_t room = make_room(now);
+        if (room == ROOM_WAIT) {
+            publish();
+            return pump_mic(now_us());
+        }
+        if (!begin_call(s_pending_gen, room == ROOM_OK)) {
             return false;
         }
     }
     if (s_ptt) {
         if (s_stop_drain_until && now >= s_stop_drain_until) defer_clear();
         defer_flush();
-        if (s_stop_ended && (!ptt_playable() || (!s_defer.len && !xStreamBufferBytesAvailable(s_out)))) {
+        if (s_stop_ended && (!ptt_playable() || (!s_defer.len && !out_bytes()))) {
             defer_clear();
             run(MUSE_VC_ACT_ENDED, false);
         }
     }
     bool ok = pump_mic(now_us());
     publish();
+    kit_release();
     return ok;
 }
 
@@ -1265,7 +1433,7 @@ bool muse_voice_call_rx_full(void)
          * (turn_started, a release) comes the same way. */
         return ptt_playable() && (DEFER_SAMPLES - s_defer.len) * sizeof(int16_t) < OUT_ROOM;
     }
-    return xStreamBufferSpacesAvailable(s_out) < OUT_ROOM;
+    return out_space() < OUT_ROOM;
 }
 
 void muse_voice_call_head(int64_t id, int status, const char *date, size_t date_len)
@@ -1375,8 +1543,29 @@ void muse_voice_call_disconnected(void)
 static void drain_out(void)
 {
     int16_t junk[128];
-    while (xStreamBufferReceive(s_out, junk, sizeof(junk), 0)) {
+    while (v_out && xStreamBufferReceive(v_out, junk, sizeof(junk), 0)) {
     }
+}
+
+/* A start's buffers: the ones it has, or new ones when there are none and
+ * CALL_ROOM stays free beside them, held until muse_voice_call_finish.
+ * Without room, v_in and v_out stay NULL: nothing is taken, and the session
+ * ends the call, saying why. */
+static void kit_borrow(void)
+{
+    xSemaphoreTake(s_kit_lock, portMAX_DELAY);
+    if (!s_kit_in && psram_free() >= CALL_IO_BYTES + CALL_ROOM) {
+        s_kit_in = xStreamBufferCreateWithCaps(CALL_IN_BYTES, 1, MALLOC_CAP_SPIRAM);
+        s_kit_out = s_kit_in ? xStreamBufferCreateWithCaps(CALL_OUT_BYTES, 1, MALLOC_CAP_SPIRAM) : nullptr;
+        if (s_kit_in && !s_kit_out) {
+            vStreamBufferDeleteWithCaps(s_kit_in);
+            s_kit_in = nullptr;
+        }
+    }
+    s_kit_borrowed = s_kit_in != nullptr;
+    v_in = s_kit_in;
+    v_out = s_kit_out;
+    xSemaphoreGive(s_kit_lock);
 }
 
 static void talk_word(uint32_t gen, bool held)
@@ -1415,6 +1604,7 @@ extern "C" void muse_voice_call_start(void)
     }
     v_call = true;
     v_ptt = v_talking = v_overflow = false;
+    kit_borrow();
     drain_out();
     s_flush_ack.store(s_flush_req.load());
     publish_start(false);
@@ -1431,6 +1621,7 @@ extern "C" void muse_voice_call_start_ptt(void)
     v_call = v_ptt = v_talking = true;
     v_overflow = false;
     v_press = s_press_req.fetch_add(1) + 1;
+    kit_borrow();
     drain_out();
     s_flush_ack.store(s_flush_req.load());
     publish_start(true);
@@ -1463,6 +1654,18 @@ extern "C" void muse_voice_call_end(void)
     }
 }
 
+extern "C" void muse_voice_call_finish(void)
+{
+    if (!s_inited) {
+        return;
+    }
+    v_in = v_out = nullptr;
+    xSemaphoreTake(s_kit_lock, portMAX_DELAY);
+    s_kit_borrowed = false;
+    xSemaphoreGive(s_kit_lock);
+    muse_session_call_wake();   /* the session gives them back once it is idle */
+}
+
 /* The session's status word, if it's about the voice task's current call. */
 static bool status_mine(uint32_t *st)
 {
@@ -1477,7 +1680,7 @@ static bool status_mine(uint32_t *st)
 extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 {
     size_t bytes = frames * sizeof(int16_t);
-    if (!s_in || !v_call) {
+    if (!v_in || !v_call) {
         return false;
     }
     if (v_ptt) {
@@ -1485,15 +1688,15 @@ extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
         if (!v_talking || v_overflow || (status_mine(&st) && (st & (ST_HOLD | ST_ENDED)))) {
             return false;   /* only held audio goes up; after a gap, none of the rest of the hold */
         }
-        if (xStreamBufferSpacesAvailable(s_in) < bytes) {
+        if (xStreamBufferSpacesAvailable(v_in) < bytes) {
             v_overflow = true;
             return false;
         }
-    } else if (xStreamBufferBytesAvailable(s_in) + bytes > HANDS_FREE_IN_BYTES ||
-               xStreamBufferSpacesAvailable(s_in) < bytes) {
+    } else if (xStreamBufferBytesAvailable(v_in) + bytes > HANDS_FREE_IN_BYTES ||
+               xStreamBufferSpacesAvailable(v_in) < bytes) {
         return false;   /* the session is behind (or not live): this audio is lost either way */
     }
-    xStreamBufferSend(s_in, pcm, bytes, 0);
+    xStreamBufferSend(v_in, pcm, bytes, 0);
     s_in_written.fetch_add((uint32_t)bytes);
     return true;
 }
@@ -1501,7 +1704,7 @@ extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushed)
 {
     *flushed = false;
-    if (!s_out) {
+    if (!v_out) {
         return 0;
     }
     uint32_t req = s_flush_req.load();
@@ -1524,7 +1727,7 @@ extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushe
         v_press_told = press;
         return 0;
     }
-    return xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), 0) / sizeof(int16_t);
+    return xStreamBufferReceive(v_out, pcm, frames * sizeof(int16_t), 0) / sizeof(int16_t);
 }
 
 extern "C" muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap)

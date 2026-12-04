@@ -737,6 +737,12 @@ menu "Muse"
             also ends when Muse ends it, when nothing has been said or
             played for the idle limit, or at the length limit. Muse's VM
             has to accept voice calls from this gadget's credentials.
+            A call holds about 700 KB of PSRAM while it runs: its buffers
+            are made at the press and given back once it has ended, so an
+            idle gadget leaves that memory to its apps. A call leaves at
+            least 512 KB free beside them; short of that it stops the app
+            that runs (as a stop does) to make room, and if that isn't
+            enough it ends at once with "NOT ENOUGH MEMORY - TRY AGAIN".
 
     config MUSE_VOICE_NOTE_TOGGLE
         bool "Press once to record a voice note, press again to send"

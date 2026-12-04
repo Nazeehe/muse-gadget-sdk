@@ -108,4 +108,10 @@ __attribute__((weak)) void muse_state_page(const char *text, int *cols, int *lin
 const char *muse_voice_call_device_id(void) {
     return identity_node_id();
 }
+
+// A call short of PSRAM for its buffers: nothing on this board can give any back.
+bool muse_voice_call_make_room(size_t bytes) {
+    (void)bytes;
+    return false;
+}
 #endif

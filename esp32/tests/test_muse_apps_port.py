@@ -100,6 +100,9 @@ class AppPortTest(unittest.TestCase):
     def test_the_psram_floor_refuses_growth_and_never_a_shrink(self):  # C1: a clean out of memory, never LVGL's abort
         self.run_case("psram_floor")
 
+    def test_control_blocks_pass_a_lower_floor(self):  # the gadget can still stop an app, list them and say why when apps can't grow
+        self.run_case("control_blocks_pass_a_lower_floor")
+
     def test_a_snapshots_blocks_go_through_the_floor(self):  # N1: both clauses, aligned, counted, never a wait
         self.run_case("snapshot_blocks_go_through_the_floor")
 

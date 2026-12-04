@@ -460,7 +460,7 @@ bool apps_values_save(const char *app, const char *json, size_t len) {
         ESP_LOGW(TAG, "store: refused %u bytes of values for %s: more than the runtime reads back", (unsigned)len, app);
         return false;
     }
-    store_node_t *n = apps_port_realloc(NULL, sizeof *n + len + 1);
+    store_node_t *n = apps_port_realloc(NULL, sizeof *n + len + 1);  /* the apps' floor: in RAM mode it is kept as the values */
     if (n == NULL) {
         return false;  /* no memory for the copy: the caller asks again, and what was kept for the app stays */
     }
@@ -823,7 +823,7 @@ static void alarms_tick(int64_t now_ms, bool clock, int64_t epoch_now) {
             i++;
             continue;
         }
-        sync_t *s = apps_port_realloc(NULL, sizeof *s);
+        sync_t *s = apps_port_ctl_alloc(sizeof *s);
         if (s == NULL) {
             s_marked_retry_at = now_ms + APPS_VALUES_RETRY_MS;
             return;

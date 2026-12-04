@@ -331,8 +331,10 @@ static bool write_file(const char *path, const void *data, size_t len) {
 }
 
 /* The file path into a block of the apps' heap with a NUL after its *len bytes: false, with why (cap bytes), when it can't be read, is
- * larger than max, or there is no memory (APPS_STORE_MSG_NO_MEMORY). */
-static bool read_file(const char *path, size_t max, char **out, size_t *len, char *why, size_t cap) {
+ * larger than max, or there is no memory (APPS_STORE_MSG_NO_MEMORY). A record (a manifest read only to be parsed, never kept) is the
+ * runtime's own block (apps_port_ctl_alloc), so the list and the status still work when the apps' floor refuses; anything kept with a
+ * package is the apps' block. */
+static bool read_file(const char *path, size_t max, bool record, char **out, size_t *len, char *why, size_t cap) {
     *out = NULL;
     *len = 0;
     int fd = open(path, O_RDONLY);
@@ -350,7 +352,7 @@ static bool read_file(const char *path, size_t max, char **out, size_t *len, cha
         put_err(why, cap, "larger than %u KB", (unsigned)(max / 1024));
         return false;
     }
-    char *buf = apps_port_realloc(NULL, size + 1);
+    char *buf = record ? apps_port_ctl_alloc(size + 1) : apps_port_realloc(NULL, size + 1);
     if (buf == NULL) {
         close(fd);
         put_err(why, cap, "%s", APPS_STORE_MSG_NO_MEMORY);
@@ -437,7 +439,7 @@ uint32_t apps_store_free_kb(void) {
 static void publish(void) {
     /* 32 entries are 3.7 KB: a PSRAM block, since the I/O worker's stack is 8 KB. Refused: nothing is published, and the next change of
      * the store publishes the whole list. */
-    apps_listed_t *listed = apps_port_realloc(NULL, APPS_TASK_LIST_MAX * sizeof *listed);
+    apps_listed_t *listed = apps_port_ctl_alloc(APPS_TASK_LIST_MAX * sizeof *listed);
     if (listed == NULL) {
         ESP_LOGW(TAG, "store: the launcher's list wasn't published: out of memory");
         return;
@@ -491,7 +493,7 @@ static bool read_manifest(const char *id, apps_manifest_t *m, char **json, size_
     char *text;
     size_t len;
     memset(m, 0, sizeof *m);
-    if (!read_file(path, APPS_MANIFEST_MAX, &text, &len, why, cap)) {
+    if (!read_file(path, APPS_MANIFEST_MAX, json == NULL, &text, &len, why, cap)) {
         return false;
     }
     char dropped[160];
@@ -578,7 +580,7 @@ static void order_read(void) {
     if (!s_nvs_ok || nvs_get_blob(s_nvs, APPS_STORE_ORDER_KEY, NULL, &size) != ESP_OK || size == 0 || size > ORDER_BLOB_MAX) {
         return;
     }
-    char *blob = apps_port_realloc(NULL, size + 1);
+    char *blob = apps_port_ctl_alloc(size + 1);
     if (blob != NULL && nvs_get_blob(s_nvs, APPS_STORE_ORDER_KEY, blob, &size) == ESP_OK) {
         blob[size] = '\0';
         for (size_t at = 0; at < size && s_order_n < APPS_STORE_APPS_MAX;) {
@@ -633,7 +635,7 @@ static void order_write(void) {
         atomic_store(&s_order_dirty, false);
         return;
     }
-    char *blob = apps_port_realloc(NULL, ORDER_BLOB_MAX);
+    char *blob = apps_port_ctl_alloc(ORDER_BLOB_MAX);
     size_t len = 0;
     for (int i = 0; blob != NULL && i < s_order_n; i++) {
         size_t n = strlen(s_order[i]) + 1;
@@ -671,8 +673,8 @@ static void make_recent(const char *id) {
 /* The cache, read again from the folders: every one whose manifest parses for its name, in the launcher's order, the first
  * APPS_STORE_APPS_MAX of them. False, with the cache as it was, when the folders couldn't be read (no memory, the root unreadable). */
 static bool scan(void) {
-    entry_t *found = apps_port_realloc(NULL, (APPS_STORE_APPS_MAX + 1) * sizeof *found);
-    apps_manifest_t *m = apps_port_realloc(NULL, sizeof *m);
+    entry_t *found = apps_port_ctl_alloc((APPS_STORE_APPS_MAX + 1) * sizeof *found);
+    apps_manifest_t *m = apps_port_ctl_alloc(sizeof *m);
     DIR *d = found != NULL && m != NULL ? opendir(APPS_STORE_BASE) : NULL;
     int n = 0, left_out = 0;
     struct dirent *e;
@@ -1472,7 +1474,7 @@ static bool same_as_stored(const apps_pkg_t *pkg) {
     path_of(path, id, "manifest.json");
     char *data;
     size_t len;
-    if (!read_file(path, APPS_MANIFEST_MAX, &data, &len, why, sizeof why)) {
+    if (!read_file(path, APPS_MANIFEST_MAX, false, &data, &len, why, sizeof why)) {
         return false;
     }
     bool same = len == pkg->manifest_len && memcmp(data, pkg->manifest_json, len) == 0;
@@ -1484,7 +1486,7 @@ static bool same_as_stored(const apps_pkg_t *pkg) {
         same = join(path, dir, pkg->files[i].path) && stat(path, &st) == 0 && (size_t)st.st_size == pkg->files[i].len;
     }
     for (int i = 0; same && i < pkg->count; i++) {
-        if (!join(path, dir, pkg->files[i].path) || !read_file(path, pkg->files[i].len, &data, &len, why, sizeof why)) {
+        if (!join(path, dir, pkg->files[i].path) || !read_file(path, pkg->files[i].len, false, &data, &len, why, sizeof why)) {
             return false;
         }
         uint8_t sha[32];
@@ -1729,7 +1731,7 @@ static bool load_flash(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
             put_err(err, n, "the stored copy of %s is damaged (%s: its path is too long); install it again", id, rel);
             return false;
         }
-        if (!read_file(path, apps_file_max(apps_file_kind(rel)), &data, &len, why, sizeof why)) {
+        if (!read_file(path, apps_file_max(apps_file_kind(rel)), false, &data, &len, why, sizeof why)) {
             if (strcmp(why, APPS_STORE_MSG_NO_MEMORY) == 0) {
                 put_err(err, n, OUT_OF_MEMORY);
             } else {
@@ -1795,7 +1797,7 @@ bool apps_store_read_file(const char *id, const char *path, size_t max, uint8_t 
     char file[PATH_CAP];
     path_of(file, id, path);  /* an id and a path the checks pass fit (PATH_CAP) */
     char *data;
-    if (!read_file(file, max, &data, len, err, n)) {
+    if (!read_file(file, max, false, &data, len, err, n)) {
         return false;
     }
     put_err(err, n, "%s", "");

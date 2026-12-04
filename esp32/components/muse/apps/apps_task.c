@@ -133,6 +133,7 @@ static const char *TAG = "muse_apps";
 #define STATUS_LOCK_MS 200   /* apps_task_status's wait for the record */
 #define LOCK_MS 1000         /* the app task's for the record and the names, held by others only for copies */
 #define NAMES_LOCK_MS 2      /* the LVGL task's: it tries again next frame */
+#define REFUSAL_CARD_MS 10000  /* a pick's one more try is refused within this, or a refusal after it is another launch's */
 #define REFRESH_MS 1000      /* while an app runs, the record's log and dump are at most this old */
 #define SETTLE_MAX_MS 60000
 #define ALARM_RETRY_MS 1000  /* a launch the I/O worker refused is asked for again this much later */
@@ -217,6 +218,7 @@ typedef struct {
         bool card;                          /* a crash card to show, once reset card_after has run */
         uint32_t card_after;
         char card_name[25], card_line[FIRST_LINE_MAX];
+        char refused[FIRST_LINE_MAX];       /* the last launch refusal's words (apps_task_launch_refused), for the launcher's card */
     } names;
     apps_listed_t rows[APPS_TASK_LIST_MAX];  /* the LVGL task's alone: the launcher's apps, copied out of names */
 } record_t;
@@ -300,6 +302,10 @@ static EXT_RAM_BSS_ATTR struct {
     uint32_t hold_refusals;  /* s_launch_refusals when the launcher's last pick was made: a refusal since ends its hold */
     uint32_t hold_memory_refusals;  /* s_launch_memory_refusals then: one since tries the pick once more (I1) */
     char hold_id[APPS_ID_MAX + 1];  /* the app it picked */
+    bool retried;            /* the pick was asked for once more, without the launcher: its refusal is said on a card too */
+    int64_t retried_ms;      /* when (apps_port_mono_ms): REFUSAL_CARD_MS after it, a refusal is no longer taken for that try's */
+    bool refusal_card;       /* a pick's refusal, still to show (a voice turn holds it back) */
+    char refusal_name[25], refusal_why[FIRST_LINE_MAX];
     uint32_t applied;        /* s_rec->committed at the last pass of the apply step: what is on the layer */
     uint32_t held;           /* the committed count last counted as held back by a call (a skip) */
     uint8_t held_frames;     /* frames that found a change held back since the last pass */
@@ -1772,6 +1778,7 @@ static void on_close(void) {
 
 /* The launcher's pick, inside the row's tap: apps_lv holds the launcher until this launch's first frame, or its refusal. */
 static void on_pick(const char *id) {
+    L.retried = L.refusal_card = false;
     L.hold_refusals = atomic_load(&s_launch_refusals);
     L.hold_memory_refusals = atomic_load(&s_launch_memory_refusals);  /* after: what the total counts, this counts already */
     put_text(L.hold_id, sizeof L.hold_id, id);
@@ -1785,23 +1792,51 @@ static void end_hold(void) {
     }
 }
 
+/* The name the launcher shows for id (its row's), else the id. */
+static void row_name(const char *id, char *name, size_t cap) {
+    for (int i = 0; i < APPS_TASK_LIST_MAX; i++) {
+        if (s_rec->rows[i].id[0] != '\0' && strcmp(s_rec->rows[i].id, id) == 0) {
+            put_text(name, cap, s_rec->rows[i].name[0] != '\0' ? s_rec->rows[i].name : id);
+            return;
+        }
+    }
+    put_text(name, cap, id);
+}
+
 /* A refusal since the launcher's pick ends its hold: at every frame, and before a back request does (which a refusal of the run comes
  * before). One for want of memory closes the launcher, which frees its icons, and asks for the launch once more (I1: what the launcher
  * holds never refuses a pick); the clock shows meanwhile. That launch holds nothing: a second refusal is said as the first was, and no
- * third try follows. */
+ * third try follows. A refusal that ends the pick for good (any other, or that second one) is said on a card, in its own words, so a
+ * tap that launches nothing never looks like nothing happened. */
 static void follow_refusals(void) {
     uint32_t refusals = atomic_load(&s_launch_refusals);
     if (refusals == L.hold_refusals) {
         return;
     }
     uint32_t memory = atomic_load(&s_launch_memory_refusals);  /* after the total: it counts each of those already */
-    bool again = apps_lv_launcher_holding() && memory != L.hold_memory_refusals;
+    bool held = apps_lv_launcher_holding();
+    bool again = held && memory != L.hold_memory_refusals;
+    bool retry = L.retried && apps_port_mono_ms() - L.retried_ms < REFUSAL_CARD_MS;
     L.hold_refusals = refusals;
     L.hold_memory_refusals = memory;
+    L.retried = false;
+    /* The refusal's words, taken whatever follows, so that words a later refusal couldn't write (the lock busy) are never these. */
+    char why[FIRST_LINE_MAX] = "";
+    if (names_take(NAMES_LOCK_MS)) {
+        put_text(why, sizeof why, s_rec->names.refused);
+        s_rec->names.refused[0] = '\0';
+        names_give();
+    }
     end_hold();
     if (again) {
         ESP_LOGI(TAG, "launcher: %s was short of memory beside the launcher's icons: launching it again without them", L.hold_id);
+        L.retried = true;
+        L.retried_ms = apps_port_mono_ms();
         apps_task_launch(L.hold_id, true);
+    } else if (held || retry) {
+        L.refusal_card = true;
+        row_name(L.hold_id, L.refusal_name, sizeof L.refusal_name);
+        put_text(L.refusal_why, sizeof L.refusal_why, why);
     }
 }
 
@@ -1812,6 +1847,7 @@ static void front_now(void) {
     if (!apps_lv_launcher_holding()) {
         apps_lv_hide_cards();
     }
+    L.retried = L.refusal_card = false;  /* the pick (or another app) came up: nothing to say about a refusal */
     if (!apps_lv_front()) {
         apps_lv_set_front(true);
     }
@@ -1975,10 +2011,15 @@ static int launcher_rows(void) {
 
 /* The cards the app task and other tasks asked for: never during a voice turn. */
 static void show_cards(void) {
+    if (L.refusal_card) {
+        L.refusal_card = false;
+        apps_lv_show_refusal(L.refusal_name, L.refusal_why);
+    }
     if (L.hung_card) {
         L.hung_card = false;
         if (L.hung_gen == L.gen) {  /* an app that began since drops it, as it does a crash card */
             end_hold();
+            L.retried = false;  /* the pick began and hung: this card says so */
             apps_lv_show_crash(L.hung_name, NULL);
         }
     }
@@ -2005,6 +2046,7 @@ static void show_cards(void) {
     names_give();
     if (card) {
         end_hold();  /* the card replaces it, in this frame */
+        L.retried = false;  /* the pick began and failed: the crash card says so */
         apps_lv_show_crash(name, line);
     }
     if (launcher) {
@@ -2484,6 +2526,12 @@ void apps_task_launch(const char *id, bool front) {
 }
 
 void apps_task_launch_refused(const char *why) {
+    /* Before the counts: the LVGL task reads it once it sees them move. A short wait (the LVGL task calls this too, inside a pick): its
+     * holders only copy, and a refusal whose words don't get in is said as one without words ("Try again in a moment"). */
+    if (atomic_load(&s_up) && names_take(NAMES_LOCK_MS)) {
+        put_text(s_rec->names.refused, sizeof s_rec->names.refused, why != NULL ? why : "");
+        names_give();
+    }
     if (for_memory(why)) {
         atomic_fetch_add(&s_launch_memory_refusals, 1);
     }

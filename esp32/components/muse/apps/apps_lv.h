@@ -420,6 +420,11 @@ bool apps_lv_launcher_holding(void);
  * app". A tap closes it. */
 void apps_lv_show_crash(const char *name, const char *first_line);
 
+/* The same card for a launch the launcher's pick asked for that was refused before its app began: "<name> couldn't start" over why
+ * (the refusal's words: short of memory, no such app), or over "Try again in a moment" when why is NULL or "" (the worker couldn't
+ * take it). A tap closes it. */
+void apps_lv_show_refusal(const char *name, const char *why);
+
 /* Closes both cards: an app came to the front, or a voice turn began. The launcher's icons are dropped (apps_icons_drop_all). */
 void apps_lv_hide_cards(void);
 

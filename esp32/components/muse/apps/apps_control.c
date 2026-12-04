@@ -151,7 +151,7 @@ static cJSON *log_lines(const char *log) {
     cJSON *lines = cJSON_CreateArray();
     for (const char *p = log; lines != NULL && *p != '\0';) {
         size_t n = strcspn(p, "\n");
-        char *text = apps_port_realloc(NULL, n + 1);
+        char *text = apps_port_ctl_alloc(n + 1);
         cJSON *s = NULL;
         if (text != NULL) {
             memcpy(text, p, n);
@@ -208,8 +208,8 @@ static cJSON *status_result(const char *id, bool logs) {
     if (!apps_result_installed(id, &r)) {
         return r;
     }
-    apps_status_t *st = apps_port_realloc(NULL, sizeof *st);  /* several KB: never on a stack (X12) */
-    apps_manifest_t *m = st != NULL ? apps_port_realloc(NULL, sizeof *m) : NULL;
+    apps_status_t *st = apps_port_ctl_alloc(sizeof *st);  /* several KB: never on a stack (X12) */
+    apps_manifest_t *m = st != NULL ? apps_port_ctl_alloc(sizeof *m) : NULL;
     if (m == NULL) {
         apps_port_free(st);
         return apps_result_failure(APPS_ERR_OUT_OF_MEMORY, "out of memory: no room for the status");
@@ -266,7 +266,7 @@ static cJSON *apps_array(catalog_t *c, bool full) {
 }
 
 static cJSON *list_result(void) {
-    catalog_t *c = apps_port_realloc(NULL, sizeof *c);  /* tens of KB: the record's among them */
+    catalog_t *c = apps_port_ctl_alloc(sizeof *c);  /* tens of KB: the record's among them */
     if (c == NULL) {
         return apps_result_failure(APPS_ERR_OUT_OF_MEMORY, "out of memory: no room for the list");
     }
@@ -392,7 +392,7 @@ static cJSON *launch_result(const char *id) {
         return r;  /* crashed or not_running, in a launch's words */
     }
     cJSON_Delete(r);
-    apps_status_t *st = apps_port_realloc(NULL, sizeof *st);
+    apps_status_t *st = apps_port_ctl_alloc(sizeof *st);
     if (st == NULL) {
         return apps_result_failure(APPS_ERR_OUT_OF_MEMORY, "out of memory: no room for the status");
     }
@@ -441,7 +441,7 @@ static void log_dma(const char *what, const char *more) {
 /* f's bytes as a string of its own (the caller frees it); NULL without memory. */
 static char *file_text(const guide_file_t *f) {
     size_t n = (size_t)(f->end - f->start);
-    char *text = apps_port_realloc(NULL, n + 1);
+    char *text = apps_port_ctl_alloc(n + 1);
     if (text != NULL) {
         memcpy(text, f->start, n);
         text[n] = '\0';
@@ -474,7 +474,7 @@ static char *manifest_without_icon(const guide_file_t *f) {
         return NULL;
     }
     size_t n = strlen(printed);
-    char *out = apps_port_realloc(NULL, n + 1);
+    char *out = apps_port_ctl_alloc(n + 1);
     if (out != NULL) {
         memcpy(out, printed, n + 1);
     }
@@ -553,7 +553,7 @@ static bool add_facts(cJSON *p) {
         (hint != NULL && cJSON_AddStringToObject(p, "hint", hint) == NULL)) {
         return false;
     }
-    catalog_t *c = apps_port_realloc(NULL, sizeof *c);
+    catalog_t *c = apps_port_ctl_alloc(sizeof *c);
     if (c == NULL) {
         return false;
     }
@@ -650,7 +650,7 @@ static bool queue_job(act_t act, const char *id, const muse_apps_vm_ops_t *vm, m
         *err = "app id must match ^[a-z][a-z0-9_]{1,23}$";
         return false;
     }
-    job_t *job = apps_port_realloc(NULL, sizeof *job);
+    job_t *job = apps_port_ctl_alloc(sizeof *job);
     if (job == NULL) {
         *code = APPS_ERR_OUT_OF_MEMORY;
         *err = "out of memory: no room for the command";
@@ -681,6 +681,31 @@ bool muse_apps_stop(const char *id, muse_apps_done_cb done, void *ctx, const cha
 
 bool muse_apps_remove(const char *id, muse_apps_done_cb done, void *ctx, const char **code, const char **err) {
     return queue_job(DO_REMOVE, id, NULL, done, ctx, code, err);
+}
+
+/* The yield's stop answers no one: its result is one log line. */
+static void yield_done(void *ctx, cJSON *r) {
+    (void)ctx;
+    const cJSON *err = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(r, "error"), "message");
+    if (cJSON_IsString(err)) {
+        ESP_LOGW(TAG, "stop to make room: %s", err->valuestring);
+    }
+    cJSON_Delete(r);
+}
+
+bool muse_apps_yield_memory(void) {
+    char id[APPS_ID_MAX + 1];
+    size_t bytes = 0;
+    if (!apps_task_footprint(id, sizeof id, &bytes) || id[0] == '\0') {
+        return false;
+    }
+    const char *code, *err;
+    if (!queue_job(DO_STOP, id, NULL, yield_done, NULL, &code, &err)) {
+        ESP_LOGW(TAG, "stop %s to make room: %s", id, err);
+        return false;
+    }
+    ESP_LOGW(TAG, "stopping %s to make room (it holds %u KB)", id, (unsigned)(bytes / 1024));
+    return true;
 }
 
 /* ---- app.send (Task 24) ---- */
@@ -784,7 +809,7 @@ static cJSON *send_launch(const send_job_t *job) {
         return apps_result_failure("timed_out", msg);
     }
     snprintf(msg, sizeof msg, "'%s' didn't start: %s", job->id, why);
-    apps_status_t *st = apps_port_realloc(NULL, sizeof *st);  /* a crash is what the record says (apps_install.c's run_failure) */
+    apps_status_t *st = apps_port_ctl_alloc(sizeof *st);  /* a crash is what the record says (apps_install.c's run_failure) */
     bool crashed = false;
     if (st != NULL) {
         apps_task_status(st);
@@ -811,7 +836,7 @@ static cJSON *send_result(const send_job_t *job) {
         return send_too_late(job);
     }
     int bound_ms = left < MUSE_APPS_SEND_REPLY_MS ? left : MUSE_APPS_SEND_REPLY_MS;
-    char *why = apps_port_realloc(NULL, APPS_ERROR_MAX);
+    char *why = apps_port_ctl_alloc(APPS_ERROR_MAX);
     if (why == NULL) {
         return apps_result_failure(APPS_ERR_OUT_OF_MEMORY, "out of memory: no room for the message");
     }
@@ -894,7 +919,7 @@ bool muse_apps_send(const char *id, const char *event, const char *data_json, bo
         *err = "data is larger than 4 KB";
         return false;
     }
-    send_job_t *job = apps_port_realloc(NULL, sizeof *job + event_len + 1 + data_len + 1);
+    send_job_t *job = apps_port_ctl_alloc(sizeof *job + event_len + 1 + data_len + 1);
     if (job == NULL) {
         *code = APPS_ERR_OUT_OF_MEMORY;
         *err = "out of memory: no room for the command";

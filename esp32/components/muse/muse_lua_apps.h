@@ -228,6 +228,13 @@ bool muse_apps_stop(const char *id, muse_apps_done_cb done, void *ctx, const cha
 bool muse_apps_remove(const char *id, muse_apps_done_cb done, void *ctx, const char **code, const char **err);
 
 /*
+ * The gadget's own need is short of PSRAM (a call's buffers: muse_voice_call_make_room): the app that is loaded, if any, ends as
+ * muse_apps_stop ends it (stop() runs, its store is saved), queued on the I/O worker. It never waits. True when one was loaded and its
+ * stop is queued; false when none is, or the stop couldn't be queued (each with one log line). Any task; it reads no flash.
+ */
+bool muse_apps_yield_memory(void);
+
+/*
  * Link's app.send (Task 24): message(event, data) to the app id, starting it first when it isn't the one that runs. Queued on the I/O worker
  * (the store is the worker's: X11), so the Noise session's task never waits, and answered once through done, as muse_apps_install is: true
  * once queued, and done then runs exactly once, on the worker; false, with nothing queued and done never called, and *code and *err

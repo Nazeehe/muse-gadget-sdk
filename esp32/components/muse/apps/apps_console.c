@@ -145,7 +145,7 @@ static void fail(const char *op, const char *id, const char *path, const char *f
     va_start(ap, fmt);
     int n = vsnprintf(NULL, 0, fmt, ap);
     va_end(ap);
-    char *message = n >= 0 ? apps_port_realloc(NULL, (size_t)n + 1) : NULL;
+    char *message = n >= 0 ? apps_port_ctl_alloc((size_t)n + 1) : NULL;
     if (message != NULL) {
         va_start(ap, fmt);
         vsnprintf(message, (size_t)n + 1, fmt, ap);
@@ -594,7 +594,7 @@ static void commit_staged(const char *id, bool run) {
         fail("commit", id, NULL, "nothing is staged for %s: send its files with app.put first", id);
         return;
     }
-    job_t *job = apps_port_realloc(NULL, sizeof *job);
+    job_t *job = apps_port_ctl_alloc(sizeof *job);
     if (job == NULL) {
         apps_install_end();
         fail("commit", id, NULL, "out of memory: no room for the install");
@@ -665,7 +665,7 @@ static void launch_job(void *arg) {
 
 /* A launch job for id, or NULL when there is no memory for it. */
 static job_t *new_launch(const char *id, bool front, bool print) {
-    job_t *job = apps_port_realloc(NULL, sizeof *job);
+    job_t *job = apps_port_ctl_alloc(sizeof *job);
     if (job != NULL) {
         memset(job, 0, sizeof *job);
         snprintf(job->id, sizeof job->id, "%s", id);
@@ -786,7 +786,7 @@ bool muse_apps_install(const char *id, bool run, muse_apps_done_cb done, void *c
         *err = APPS_INSTALL_BUSY;
         return false;
     }
-    vm_job_t *job = apps_port_realloc(NULL, sizeof *job);
+    vm_job_t *job = apps_port_ctl_alloc(sizeof *job);
     if (job == NULL) {
         apps_install_end();
         *code = APPS_ERR_OUT_OF_MEMORY;
@@ -835,7 +835,7 @@ static void status(const char *args) {
     if (!no_args("status", args)) {
         return;
     }
-    apps_status_t *st = apps_port_realloc(NULL, sizeof *st);  /* several KB: never on a stack (X12) */
+    apps_status_t *st = apps_port_ctl_alloc(sizeof *st);  /* several KB: never on a stack (X12) */
     if (st == NULL) {
         fail("status", NULL, NULL, "out of memory: no room for the status");
         return;
@@ -857,7 +857,7 @@ typedef struct {
 
 static void list_job(void *arg) {
     (void)arg;
-    list_t *l = apps_port_realloc(NULL, sizeof *l);  /* a few KB: never on the worker's stack */
+    list_t *l = apps_port_ctl_alloc(sizeof *l);  /* a few KB: never on the worker's stack */
     int n = l != NULL ? apps_store_list(l->ids, l->names, APPS_STORE_APPS_MAX) : 0;
     const char *hint = apps_store_hint();
     cJSON *r = l != NULL ? cJSON_CreateObject() : NULL;
@@ -900,8 +900,8 @@ static void send(const char *args) {
     if (!take_id("send", id_w, NULL, id)) {
         return;
     }
-    char *event = apps_port_realloc(NULL, event_w.n + 1);
-    char *err = event != NULL ? apps_port_realloc(NULL, ERR_MAX) : NULL;
+    char *event = apps_port_ctl_alloc(event_w.n + 1);
+    char *err = event != NULL ? apps_port_ctl_alloc(ERR_MAX) : NULL;
     if (err == NULL) {
         apps_port_free(event);
         fail("send", id, NULL, "out of memory: no room for the message");
@@ -1001,7 +1001,7 @@ static void touch(const char *args, bool drag) {
     if (!take_id(op, id_w, NULL, id)) {
         return;
     }
-    touch_ctx_t *t = apps_port_realloc(NULL, sizeof *t);
+    touch_ctx_t *t = apps_port_ctl_alloc(sizeof *t);
     if (t == NULL) {
         fail(op, id, NULL, "out of memory: no room for the touch");
         return;

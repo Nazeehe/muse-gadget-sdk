@@ -68,6 +68,20 @@ bool apps_port_in_turn(void);
 void *apps_port_realloc(void *ptr, size_t n);
 void apps_port_free(void *ptr);  /* NULL is ignored. Any task. */
 
+/*
+ * The runtime's own small blocks: a command's job, a reply or an error's text, a status, a list, the store's records it reads for
+ * them, an app's values on their way to be saved. They are what the gadget needs to stop an app, list the apps and say why something
+ * failed, so they pass a lower floor, APPS_CTL_RESERVE, with both of the floor's clauses: they still come when the apps' floor
+ * refuses every block an app, a load or an install asks for, and the gadget then has the room to get out of that state (stop the
+ * app, which frees its memory) instead of refusing even that. Never an app's files, heap or canvases, nor an install's blobs. A block
+ * of more than APPS_CTL_MAX bytes goes through the apps' floor (apps_port_realloc). A new block of n > 0 bytes, never zeroed; NULL when
+ * refused. It is the apps' heap's as any other: grown with apps_port_realloc (through the apps' floor), given back with apps_port_free.
+ * Any task.
+ */
+#define APPS_CTL_RESERVE (256 * 1024)
+#define APPS_CTL_MAX (64 * 1024)
+void *apps_port_ctl_alloc(size_t n);
+
 /* The bytes the apps' heap has free now (PSRAM on the device), for the RAM store's room (apps_install.h). Any task. */
 size_t apps_port_psram_free(void);
 

@@ -123,29 +123,36 @@ bool apps_port_in_turn(void) {
     return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING;  /* frame_tick's test */
 }
 
+/* Whether growing ptr to n leaves reserve of PSRAM free, and, for a block of APPS_FLOOR_BIG_BLOCK or more, the largest free block
+ * reserve after it: the floor's two clauses. */
+static bool leaves(void *ptr, size_t n, size_t reserve) {
+    size_t had = ptr != NULL ? heap_caps_get_allocated_size(ptr) : 0;
+    if (n <= had) {
+        return true;  /* a shrink, or growth within the block: never refused (vm_alloc takes a refused shrink for running out) */
+    }
+    size_t grow = n - had, free_now = heap_caps_get_free_size(MUSE_BIG_CAPS);
+    if (free_now < grow || free_now - grow < reserve) {
+        return false;
+    }
+    if (n >= APPS_FLOOR_BIG_BLOCK) {
+        size_t largest = heap_caps_get_largest_free_block(MUSE_BIG_CAPS);
+        if (largest < n || largest - n < reserve) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /*
  * The floor (C1, apps_port.h): growth that would leave the rest of the gadget less than APPS_RAM_RESERVE of PSRAM is refused,
  * so an app, a package's read and the install's blocks run out of memory cleanly and LVGL (which asserts) never does because
  * of them. Free PSRAM is a counter; the largest free block is a walk of the heap under its lock, so only a big request asks,
  * which is also the only kind that can take a big piece of the largest block. The check and the allocation aren't atomic:
  * another task's allocation in between can take a little of the reserve, which is why it is a reserve and not an edge.
+ * The runtime's own small blocks (apps_port_ctl_alloc) pass the same two clauses with APPS_CTL_RESERVE instead.
  */
 static bool room_to_grow(void *ptr, size_t n) {
-    size_t had = ptr != NULL ? heap_caps_get_allocated_size(ptr) : 0;
-    if (n <= had) {
-        return true;  /* a shrink, or growth within the block: never refused (vm_alloc takes a refused shrink for running out) */
-    }
-    size_t grow = n - had, free_now = heap_caps_get_free_size(MUSE_BIG_CAPS);
-    if (free_now < grow || free_now - grow < APPS_RAM_RESERVE) {
-        return false;
-    }
-    if (n >= APPS_FLOOR_BIG_BLOCK) {
-        size_t largest = heap_caps_get_largest_free_block(MUSE_BIG_CAPS);
-        if (largest < n || largest - n < APPS_RAM_RESERVE) {
-            return false;
-        }
-    }
-    return true;
+    return leaves(ptr, n, APPS_RAM_RESERVE);
 }
 
 /*
@@ -231,6 +238,16 @@ void *apps_port_realloc(void *ptr, size_t n) {
         p = room_to_grow(ptr, n) ? heap_caps_realloc(ptr, n, MUSE_BIG_CAPS) : NULL;  /* the one more try */
     }
     return p;
+}
+
+void *apps_port_ctl_alloc(size_t n) {
+    if (n > APPS_CTL_MAX) {
+        return apps_port_realloc(NULL, n);
+    }
+    if (held_by_me()) {
+        breach(BREACH_HEAP, "the heap was used with the lock held");
+    }
+    return n > 0 && leaves(NULL, n, APPS_CTL_RESERVE) ? heap_caps_realloc(NULL, n, MUSE_BIG_CAPS) : NULL;
 }
 
 size_t apps_port_psram_free(void) {

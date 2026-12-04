@@ -114,6 +114,11 @@ void *apps_port_realloc(void *ptr, size_t n) {
     return block;
 }
 
+/* The runtime's own blocks: the device's lower floor (apps_port.h) is the port's business; here they are the apps' blocks. */
+void *apps_port_ctl_alloc(size_t n) {
+    return apps_port_realloc(NULL, n);
+}
+
 void apps_port_free(void *ptr) {
     if (ptr != NULL) {
         atomic_fetch_sub(&blocks_held, 1);

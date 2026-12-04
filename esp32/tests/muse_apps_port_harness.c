@@ -1169,6 +1169,54 @@ static void psram_floor(void) {
 }
 
 /*
+ * The runtime's own small blocks (apps_port_ctl_alloc) pass a lower floor, APPS_CTL_RESERVE, with both clauses: they still come when
+ * the apps' floor refuses everything, so the gadget can stop the app that holds the memory. One of more than APPS_CTL_MAX bytes is an
+ * apps' block like any other; a control block grows through the apps' floor.
+ */
+static void control_blocks_pass_a_lower_floor(void) {
+    apps_port_init();
+    int held = live_blocks();
+    psram_free_now = psram_largest = APPS_RAM_RESERVE - 1;  /* the apps' floor refuses every new block */
+    void *refused = apps_port_realloc(NULL, 100);
+    CHECK(refused == NULL, "the apps' floor let a block through below its reserve");
+    apps_port_free(refused);
+    char *job = apps_port_ctl_alloc(100);
+    CHECK(job != NULL, "a control block was refused above the lower floor");
+    if (job != NULL) {
+        memset(job, 'j', 100);
+        char *grown = apps_port_realloc(job, 4096);
+        CHECK(grown == NULL, "a control block grew past the apps' floor");
+        CHECK(job[0] == 'j' && job[99] == 'j', "the refused growth changed the block");
+    }
+    apps_port_free(job);
+    psram_free_now = APPS_CTL_RESERVE + 99;
+    refused = apps_port_ctl_alloc(100);
+    CHECK(refused == NULL, "a control block of 100 bytes left less than the lower floor");
+    apps_port_free(refused);
+    void *fits = apps_port_ctl_alloc(99);
+    CHECK(fits != NULL, "a control block down to the lower floor was refused");
+    apps_port_free(fits);
+    psram_free_now = (size_t)3 << 20;
+    psram_largest = APPS_CTL_RESERVE + 32 * 1024 - 1;
+    refused = apps_port_ctl_alloc(32 * 1024);
+    CHECK(refused == NULL, "a control block of 32 KB left the largest free block under the lower floor");
+    apps_port_free(refused);
+    psram_largest = APPS_CTL_RESERVE + 32 * 1024;
+    void *big = apps_port_ctl_alloc(32 * 1024);
+    CHECK(big != NULL, "a control block of 32 KB that leaves the lower floor whole was refused");
+    apps_port_free(big);
+    psram_free_now = psram_largest = APPS_RAM_RESERVE + APPS_CTL_MAX;  /* passes the lower floor by far, the apps' only just */
+    refused = apps_port_ctl_alloc(APPS_CTL_MAX + 1);
+    CHECK(refused == NULL, "a block of more than APPS_CTL_MAX passed the lower floor");
+    apps_port_free(refused);
+    void *most = apps_port_ctl_alloc(APPS_CTL_MAX);
+    CHECK(most != NULL, "a control block of APPS_CTL_MAX was refused");
+    apps_port_free(most);
+    psram_free_now = psram_largest = (size_t)3 << 20;
+    CHECK(live_blocks() == held, "%d blocks held", live_blocks() - held);
+}
+
+/*
  * N1: a snapshot's blocks (apps_port_snapshot_alloc, _shrink, _free) go through the same floor as the apps' heap, both of its
  * clauses, 16-byte aligned (the JPEG encoder's input), and are counted as the snapshot's while held (apps_port_snapshot_bytes). A
  * shrink is never refused, and none of them ever waits. apps_port_room is the floor for a new block (the encoder's buffers ask it).
@@ -2457,6 +2505,7 @@ static const struct {
     {"echo_drain_holds_the_console", echo_drain_holds_the_console},
     {"breach_kinds", breach_kinds},
     {"psram_floor", psram_floor},
+    {"control_blocks_pass_a_lower_floor", control_blocks_pass_a_lower_floor},
     {"snapshot_blocks_go_through_the_floor", snapshot_blocks_go_through_the_floor},
     {"an_app_that_grows_during_a_snapshot_waits_then_succeeds", an_app_that_grows_during_a_snapshot_waits_then_succeeds},
     {"only_the_app_task_waits_and_only_when_it_helps", only_the_app_task_waits_and_only_when_it_helps},

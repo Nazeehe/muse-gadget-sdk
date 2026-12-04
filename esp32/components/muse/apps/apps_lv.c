@@ -3328,6 +3328,20 @@ void apps_lv_show_crash(const char *name, const char *first_line) {
     cut_sound_if_covered();
 }
 
+void apps_lv_show_refusal(const char *name, const char *why) {
+    if (!make_cards()) {
+        return;
+    }
+    char title[TITLE_MAX];
+    snprintf(title, sizeof title, "%s couldn't start", name != NULL && name[0] != '\0' ? name : "The app");
+    lv_label_set_text(s_crash_title, title);
+    lv_label_set_text(s_crash_body, why != NULL && why[0] != '\0' ? why : "Try again in a moment");
+    lv_obj_remove_flag(s_crash_body, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_crash, LV_OBJ_FLAG_HIDDEN);
+    s_crash_shown = true;
+    cut_sound_if_covered();
+}
+
 void apps_lv_hide_cards(void) {
     if (s_launcher_shown) {
         close_launcher();

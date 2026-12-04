@@ -377,6 +377,11 @@ void *apps_port_realloc(void *ptr, size_t n) {
     return nb + 1;
 }
 
+/* The runtime's own blocks: the device's lower floor (apps_port.h) is the port's business; here they are the apps' blocks. */
+void *apps_port_ctl_alloc(size_t n) {
+    return apps_port_realloc(NULL, n);
+}
+
 void apps_port_free(void *ptr) {
     if (ptr == NULL) {
         return;
@@ -2093,6 +2098,12 @@ void apps_lv_show_crash(const char *name, const char *first_line) {
     event("crash %s | %s", name != NULL ? name : "(null)", first_line != NULL ? first_line : "(stopped responding)");
 }
 
+void apps_lv_show_refusal(const char *name, const char *why) {
+    lvgl_only("apps_lv_show_refusal");
+    lv_crash = true;
+    event("refusal %s | %s", name != NULL ? name : "(null)", why != NULL ? why : "(null)");
+}
+
 void apps_lv_hide_cards(void) {
     lvgl_only("apps_lv_hide_cards");
     if (lv_launcher || lv_crash) {
@@ -3578,6 +3589,7 @@ static void the_app_tasks_memory_refusal_retries_once(void) {
     WAIT_FRAMES(5);
     CHECK(count_from(picked, "launch by id hello") == 2 && count_from(picked, "log I launcher: ") == 1, "once more, no more: %d, %d",
           count_from(picked, "launch by id hello"), count_from(picked, "log I launcher: "));
+    ABSENT(picked, "refusal ");  /* the try that ran says nothing of the refusal before it */
 }
 
 /* A caller that gives up: its buffers are the case's, kept alive after it returns, so a late write by the app task
@@ -7138,6 +7150,8 @@ static void a_refused_launch_closes_the_launcher(void) {
     int said = WAIT(picked, "log W launch nosuch: no such app on the gadget");
     int closed = WAIT(picked, "hide cards");
     CHECK(closed > said, "held until the refusal (%d), closed on it (%d)", said, closed);
+    int card = WAIT(picked, "refusal nosuch | no such app on the gadget");  /* said on the screen, in the refusal's words */
+    CHECK(card > closed, "the card (%d) after the close (%d)", card, closed);
     store(make_pkg("hello", "Hello", HELLO, 1));
     EXPECT_LAUNCHER("launcher 1 hello:Hello");
     atomic_store(&psram_total, held_now(&port_held) + 1024);  /* far short of hello's heap and the reserve */
@@ -7146,7 +7160,9 @@ static void a_refused_launch_closes_the_launcher(void) {
     said = WAIT(picked, "log W launch hello: the gadget is short of memory");
     closed = WAIT(picked, "hide cards");
     CHECK(closed > said, "for memory: held until the refusal (%d), closed on it (%d)", said, closed);
-    WAIT(said + 1, "log W launch hello: the gadget is short of memory");  /* fix round 1: its one more try, refused too */
+    int second = WAIT(said + 1, "log W launch hello: the gadget is short of memory");  /* fix round 1: its one more try, refused too */
+    card = WAIT(second, "refusal Hello | the gadget is short of memory for hello: ");  /* the second refusal is said, the first wasn't */
+    CHECK(count_from(picked, "refusal ") == 1, "one card for the pick, not %d", count_from(picked, "refusal "));
     ABSENT(picked, "log I launch hello");
     atomic_store(&psram_total, 0);
     EXPECT_LAUNCHER("launcher 1 hello:Hello");
@@ -7156,6 +7172,7 @@ static void a_refused_launch_closes_the_launcher(void) {
     said = WAIT(picked, NO_TASK_LINE);
     closed = WAIT(picked, "hide cards");
     CHECK(closed > said, "the worker refused: held until the refusal (%d), closed on it (%d)", said, closed);
+    WAIT(closed, "refusal Hello | ");  /* no words of its own: the card says to try again */
     atomic_store(&worker_create_fails, false);
     on_worker(empty_store_job, NULL);
 }
@@ -7188,6 +7205,7 @@ static void a_memory_refusal_during_the_hold_retries_once(void) {
     WAIT_FRAMES(5);
     CHECK(count_from(picked, "log W launch hello") == 1 && count_from(picked, "log I launcher: ") == 1, "refused once, tried once more: "
           "%d, %d", count_from(picked, "log W launch hello"), count_from(picked, "log I launcher: "));
+    ABSENT(picked, "refusal ");
     atomic_store(&psram_total, 0);
     atomic_store(&lv_icon_bytes, 0);
     char err[200];

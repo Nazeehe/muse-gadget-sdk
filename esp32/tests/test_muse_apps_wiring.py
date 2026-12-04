@@ -1068,7 +1068,7 @@ class MuseAppsWiringTest(unittest.TestCase):
             with self.subTest(needle):
                 self.assertEqual(app.count(needle), 1)
                 self.assertIn("if CONFIG_MUSE_APPS", open_conditions(app, app.index(needle)))
-        self.assertIn('psram=%uK%s "', app)
+        self.assertIn('psram=%uK pmin=%uK%s "', app)  # free PSRAM, its low-water mark since boot, then the apps' fields
 
 
 if __name__ == "__main__":

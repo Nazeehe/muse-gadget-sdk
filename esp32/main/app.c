@@ -3185,6 +3185,10 @@ void app_run(void) {
         size_t free_dma = heap_caps_get_free_size(MALLOC_CAP_DMA);
         size_t largest_dma = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
         size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        // PSRAM's low-water mark since boot: how close a voice call, a turn
+        // or an app has come to running it out (the apps keep a floor above
+        // it, a call leaves a margin of its own).
+        size_t min_psram = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
         // Muse apps: the resident app ("-" for none), its state and its Lua heap.
         char apps[64] = "";
 #if CONFIG_MUSE_APPS
@@ -3198,7 +3202,7 @@ void app_run(void) {
         tunnel_stats_t tun;
         tunnel_netif_get_stats(&tun);
         ESP_LOGI(HEARTBEAT_TAG, "hb t=%llds setup=%s wifi=%s ws=%s raw=%s ble=%s "
-                       "int=%uK/%uK min=%uK%s dma=%uK/%uK psram=%uK%s "
+                       "int=%uK/%uK min=%uK%s dma=%uK/%uK psram=%uK pmin=%uK%s "
                        "tun rx+%lu/%luB tx+%lu/%luB drop+%lu",
                  esp_timer_get_time() / 1000000,
                  s_setup_stage,
@@ -3213,6 +3217,7 @@ void app_run(void) {
                  (unsigned)(free_dma / 1024),
                  (unsigned)(largest_dma / 1024),
                  (unsigned)(free_psram / 1024),
+                 (unsigned)(min_psram / 1024),
                  apps,
                  (unsigned long)(tun.rx_pkts - prev_tun.rx_pkts),
                  (unsigned long)(tun.rx_bytes - prev_tun.rx_bytes),

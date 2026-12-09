@@ -41,13 +41,13 @@ SOURCES = [ROOT / "tests/muse_apps_pkg_harness.c", APPS / "apps_pkg.c", APPS / "
 INCLUDES = [ROOT / "components/lua/src", APPS, ROOT / "tests/apps_pkg_fakes"]
 
 # The perms bits, as apps_pkg.h gives them.
-SOUND, ALARM, STORE, KEEP_AWAKE, VM, MUSE = 1, 2, 4, 8, 16, 32
+SOUND, ALARM, STORE, KEEP_AWAKE, VM, MUSE, BACKGROUND = 1, 2, 4, 8, 16, 32, 64
 
 DROP = object()  # a key left out of doc()
 
 # The messages, exactly (apps_pkg.h lists them all).
 PATH_RULE = "(a-z 0-9 _ . / -, no '..', at most 64 characters)"
-PERMS_VALID = "(valid: sound, alarm, store, keep_awake, vm, muse)"
+PERMS_VALID = "(valid: sound, alarm, store, keep_awake, vm, muse, background)"
 NAME_MSG = "manifest: name must be 1 to 24 characters"
 VERSION_MSG = 'manifest: version must be text of at most 23 characters, like "1.0.0"'
 NAME_CONTROL_MSG = "manifest: name has a control character"
@@ -425,6 +425,8 @@ class MuseAppsPkgTest(unittest.TestCase):
                                   (["keep_awake"], KEEP_AWAKE), (["vm"], VM), (["muse"], MUSE),
                                   (["sound", "alarm", "store", "keep_awake", "vm"], 31),
                                   (["sound", "alarm", "store", "keep_awake", "vm", "muse"], 63),
+                                  (["background"], BACKGROUND),
+                                  (["sound", "alarm", "store", "keep_awake", "vm", "muse", "background"], 127),
                                   (["store", "store", "sound"], STORE | SOUND)]:
             with self.subTest(permissions=permissions):
                 self.assertEqual(self.ok(doc(permissions=j(permissions)))["perms"], bits)
@@ -567,9 +569,23 @@ class MuseAppsPkgTest(unittest.TestCase):
             with self.subTest(permission=name):
                 self.refused(doc(permissions=j(["muse", name])), not_yet_msg(name))
         header = (APPS / "apps_pkg.h").read_text()
-        self.assertIn("APPS_PERM_VM = 16, APPS_PERM_MUSE = 32 }", header)
+        self.assertRegex(header, r"APPS_PERM_VM = 16, APPS_PERM_MUSE = 32,\s")
         source = (APPS / "apps_pkg.c").read_text()
         self.assertIn('static const char *const k_future_permissions[] = {"net", "secrets"};', source)
+
+    def test_background_permission(self):
+        # "background" (bit 64): an app that lists it stays loaded behind when the user leaves it (a swipe from the left edge);
+        # any other app ends then (apps_task.h). The ones still to come keep their refusal.
+        self.assertEqual(self.ok(doc(permissions=j(["background"])))["perms"], BACKGROUND)
+        self.assertEqual(self.ok(doc(permissions=j(["sound", "background"])))["perms"], SOUND | BACKGROUND)
+        for name in ["net", "secrets"]:
+            with self.subTest(permission=name):
+                self.refused(doc(permissions=j(["background", name])), not_yet_msg(name))
+        for name in ["Background", "backgrounds", "bg"]:
+            with self.subTest(permission=name):
+                self.refused(doc(permissions=j([name])), unknown_permission_msg(name))
+        header = (APPS / "apps_pkg.h").read_text()
+        self.assertRegex(header, r"APPS_PERM_MUSE = 32,\s+APPS_PERM_BACKGROUND = 64\s*\}")
 
     def test_permissions_not_available_yet(self):
         for name in ["net", "secrets"]:

@@ -349,7 +349,7 @@ bool muse_apps_snapshot(const char *id, int scale, muse_apps_done_cb done, void 
  * has them; ms is MUSE_APPS_TOUCH_MS_MIN to _MAX (a tap's at->ms MUSE_APPS_TOUCH_TAP_MS when the caller has none). LVGL makes a press
  * a long press 400 ms into it, at a read of the touch that comes every 15 ms: a tap of MUSE_APPS_TOUCH_LONG_MS or more is always one,
  * and one under 400 ms never is. A drag that is a swipe (apps_lv.h's Swipes) is heard as one; a right swipe from the screen's left
- * edge puts the app behind instead, as a finger's does.
+ * edge closes the app instead (or puts it behind, with the background permission), as a finger's does.
  *
  * Any task, the Noise session's and the console's included: it never waits. True once queued: done then runs exactly once, on the
  * I/O worker; false, with nothing queued and done never called, and *code and *err (literals) saying why:
@@ -370,8 +370,8 @@ bool muse_apps_snapshot(const char *id, int scale, muse_apps_done_cb done, void 
  * pressed the widget the touch went down on, as the "kind#slot" status's ui names it (null for the layer, where no widget is);
  * heard the events the app was sent, "kind#slot event" in their order ("kind#slot swipe dir" for a swipe, dir "left", "right", "up"
  * or "down"), at most MUSE_APPS_TOUCH_HEARD_MAX (a warning counts the rest); front whether id is the app on screen once the touch
- * is over (false after a right swipe from the left edge: no other swipe puts the app behind); cut whether the touch was cut,
- * a warning saying why; played_ms how long it pressed; scroll, for each box with scroll = "y" whose scroll the touch moved,
+ * is over (false after a right swipe from the left edge, which closes the app: no other swipe takes it off the screen); cut whether
+ * the touch was cut, a warning saying why; played_ms how long it pressed; scroll, for each box with scroll = "y" whose scroll the touch moved,
  * {"id","y"}: its scroll y once it has come to rest, or MUSE_APPS_TOUCH_SETTLE_MS after the lift (a warning says it was still
  * moving). Or {"ok":false,"error":{"code","message"}}:
  *   busy             the job came too late ("the gadget was busy for <n> ms; the touch wasn't played, so try again"), the last
@@ -446,8 +446,8 @@ void muse_apps_open_launcher(void);
  * or a voice turn is on. */
 bool muse_apps_ui_bring_front(void);
 
-/* The LVGL task: the app in front goes behind, as the right swipe from the left edge puts it (a knob's step right of the app).
- * False when it isn't in front or a card covers it. */
+/* The LVGL task: the user leaves the app in front, as with the right swipe from the left edge (a knob's step right of the app): it goes
+ * behind, and ends unless its manifest lists the background permission. False when it isn't in front or a card covers it. */
 bool muse_apps_ui_send_back(void);
 
 /* The LVGL task: an app runs with its table published and hasn't hung, so it is the page left of the watch (muse_ui's page dots),

@@ -421,7 +421,10 @@ static cJSON *payload(const touch_job_t *job, const answer_t *a) {
                   "ended with a release and no tap, and nothing else was touched";
             break;
         case CUT_FINGER: cut = "cut short: someone touched the screen; the press ended with a release and no tap"; break;
-        case CUT_SWIPE: cut = "the drag was a right swipe from the left edge: '%s' went behind, as a finger's would"; break;
+        case CUT_SWIPE:
+            cut = "the drag was a right swipe from the left edge: it closed '%s' as a finger's would (an app with the background "
+                  "permission goes behind instead)";
+            break;
         default: break;
     }
     if (ok && cut != NULL) {

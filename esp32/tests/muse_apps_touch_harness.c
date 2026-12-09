@@ -951,7 +951,8 @@ static void cut_mid_touch(void) {
                         "screen); the press ended with a release and no tap, and nothing else was touched"},
         {a_turn, false, "cut short: 'list' left the front (it ended, or another app, the launcher, a card or a voice turn took the "
                         "screen); the press ended with a release and no tap, and nothing else was touched"},
-        {swiped, false, "the drag was a right swipe from the left edge: 'list' went behind, as a finger's would"},
+        {swiped, false, "the drag was a right swipe from the left edge: it closed 'list' as a finger's would (an app with the background "
+                        "permission goes behind instead)"},
     };
     each_step = at_the_read;
     for (size_t i = 0; i < ARRAY_LEN(ways); i++) {
@@ -995,7 +996,8 @@ static void cut_mid_touch(void) {
     CHECK(touch("list", true, drag_at(10, 233, 300, 233, 250), &c, &e), "%s %s", c, e);
     EXPECT_PAYLOAD("{\"id\":\"list\",\"action\":\"drag\",\"pressed\":\"label#9\",\"heard\":[\"label#9 press\","
                    "\"label#9 release\"],\"front\":false,\"cut\":true,\"played_ms\":60,\"scroll\":[],\"warnings\":[\"the drag was "
-                   "a right swipe from the left edge: 'list' went behind, as a finger's would\"]}");
+                   "a right swipe from the left edge: it closed 'list' as a finger's would (an app with the background permission goes behind "
+                   "instead)\"]}");
     EXPECT_SENT_TAGGED(2);
     CHECK(closes == closed + 1, "closed %d times", closes - closed);
     layer_front = true;

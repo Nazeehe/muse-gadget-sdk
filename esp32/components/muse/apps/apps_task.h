@@ -172,6 +172,8 @@ typedef enum {
     APPS_EV_ALARM_LAUNCH,  /* the I/O worker's launch for an app's alarms is over: code the outcome (apps_alarm_launch_t), app_gen its identity */
     APPS_EV_VM_DONE,       /* the network worker has results (apps_net.h): brings the loop round, whose housekeeping takes them; no payload */
     APPS_EV_ASK_DONE,      /* a muse.ask turn has ended (apps_ask.h): brings the loop round, whose housekeeping takes the results; no payload */
+    APPS_EV_CLOSE,         /* the user left the app (a right swipe from the left edge, the knob's step right): it went behind, hide(),
+                            * and it ends (stop()) unless it has the background permission (APPS_PERM_BACKGROUND) */
 } apps_event_type_t;
 
 typedef struct {

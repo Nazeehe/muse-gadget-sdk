@@ -1532,8 +1532,9 @@ static const char *const EVENT_NAMES[] = {
     [APPS_EV_ALARM_LAUNCH] = "ALARM_LAUNCH",
     [APPS_EV_VM_DONE] = "VM_DONE",
     [APPS_EV_ASK_DONE] = "ASK_DONE",
+    [APPS_EV_CLOSE] = "CLOSE",
 };
-_Static_assert(ARRAY_LEN(EVENT_NAMES) == APPS_EV_ASK_DONE + 1, "a name for each event");
+_Static_assert(ARRAY_LEN(EVENT_NAMES) == APPS_EV_CLOSE + 1, "a name for each event");
 
 static void note_send(const void *item, size_t item_size, TickType_t wait) {
     _Atomic(TickType_t) *longest = on_lvgl_task()            ? &lvgl_longest_send
@@ -3300,21 +3301,64 @@ static void a_voice_turn_hides_the_app(void) {
     TURN(false);
     WAIT(ended, "front 1");
     WAIT(ended, "print busy show");
-    /* An app behind when the turn begins stays behind after it. */
+    ABSENT(from, "print busy stop");  /* a turn only hides an app, whatever its permissions */
+    /* An app behind when the turn begins (one that stays loaded behind: the background permission) stays behind after it. */
+    int bg = mark();
+    CHECK(apps_task_run(with_perms(make_pkg("bg", "Bg", BUSY, 1), APPS_PERM_BACKGROUND), true, 100, NULL, err, sizeof err), "run: %s",
+          err);
+    WAIT(bg, "print bg show");
     ON_LVGL(swipe_job, NULL);
-    WAIT(ended, "print busy hide");
+    WAIT(bg, "print bg hide");
     int behind = mark();
     TURN(true);
     TURN(false);
     WAIT_FRAMES(10);
     ABSENT(behind, "front 1");
-    ABSENT(behind, "print busy show");
+    ABSENT(behind, "print bg show");
+    ABSENT(bg, "print bg stop");
 }
 
-/* The close callback (a right swipe) only backgrounds: hide() runs, nothing is torn down. The launcher brings it back. */
-static void a_right_swipe_only_backgrounds(void) {
+/* The knob's step right of the watch (muse_ui's step_page), on the LVGL task. */
+static void send_back_job(void *arg) {
+    (void)arg;
+    (void)muse_apps_ui_send_back();
+}
+
+/* The close callback (a right swipe from the left edge; the knob's step right, muse_apps_ui_send_back, is the same) ends an app
+ * without the background permission: the layer goes behind at once, the app hears hide() then stop(), and it is torn down. A voice
+ * turn only hides it (a_voice_turn_hides_the_app). */
+static void a_right_swipe_ends_the_app(void) {
     char err[200];
     CHECK(apps_task_run(make_pkg("busy", "Busy", BUSY, 1), true, 100, NULL, err, sizeof err), "run: %s", err);
+    WAIT(0, "print busy show");
+    int from = mark();
+    ON_LVGL(swipe_job, NULL);
+    WAIT(from, "front 0");
+    WAIT(from, "log I stop busy: stopped, peak ");
+    ORDERED(from, "print busy hide", "print busy stop");
+    ORDERED(from, "log I close busy: ", "log I stop busy: stopped, peak ");
+    WAIT(from, "reset");
+    apps_status_t *st = new_status();
+    apps_task_status(st);
+    CHECK(st->state == APPS_STATE_STOPPED && !st->front, "ended: %s %d", apps_state_name(st->state), st->front);
+    heap_caps_free(st);
+    /* The knob's step right ends it the same way. */
+    int again = mark();
+    CHECK(apps_task_run(make_pkg("busy", "Busy", BUSY, 1), true, 100, NULL, err, sizeof err), "run: %s", err);
+    WAIT(again, "print busy show");
+    int knob = mark();
+    ON_LVGL(send_back_job, NULL);
+    WAIT(knob, "front 0");
+    WAIT(knob, "log I stop busy: stopped, peak ");
+    ORDERED(knob, "print busy hide", "print busy stop");
+}
+
+/* An app with the background permission stays loaded behind when the user leaves it: hide() runs, nothing is torn down. The
+ * launcher brings it back. */
+static void a_right_swipe_backgrounds_an_app_that_asks(void) {
+    char err[200];
+    CHECK(apps_task_run(with_perms(make_pkg("busy", "Busy", BUSY, 1), APPS_PERM_BACKGROUND), true, 100, NULL, err, sizeof err),
+          "run: %s", err);
     WAIT(0, "print busy show");
     int from = mark();
     ON_LVGL(swipe_job, NULL);
@@ -3324,6 +3368,7 @@ static void a_right_swipe_only_backgrounds(void) {
     ABSENT(from, "set_ui NULL");
     ABSENT(from, "reset");
     ABSENT(from, "print busy stop");
+    ABSENT(from, "log I close");
     apps_status_t *st = new_status();
     apps_task_status(st);
     CHECK(st->state == APPS_STATE_RUNNING && !st->front, "running behind: %s %d", apps_state_name(st->state), st->front);
@@ -4344,7 +4389,8 @@ static void the_tick_says_when_the_apps_cover(void) {
     WAIT_FRAMES(3);
     CHECK(!atomic_load(&last_tick) && !muse_apps_covering(), "nothing covers at first");
     char err[200];
-    CHECK(apps_task_run(make_pkg("busy", "Busy", BUSY, 1), true, 50, NULL, err, sizeof err), "run: %s", err);
+    CHECK(apps_task_run(with_perms(make_pkg("busy", "Busy", BUSY, 1), APPS_PERM_BACKGROUND), true, 50, NULL, err, sizeof err), "run: %s",
+          err);
     WAIT(0, "front 1");
     WAIT_FRAMES(3);
     CHECK(atomic_load(&last_tick) && muse_apps_covering(), "the layer in front covers");
@@ -7322,7 +7368,7 @@ static void the_dark_closes_an_open_launcher(void) {
 static void the_launcher_lists_the_store(void) {
     char err[200];
     EXPECT_LAUNCHER("launcher 0");
-    store(make_pkg("hello", "Hello", HELLO, 1));
+    store(with_perms(make_pkg("hello", "Hello", HELLO, 1), APPS_PERM_BACKGROUND));  /* stays loaded behind: a pick of it fronts it */
     EXPECT_LAUNCHER("launcher 1 hello:Hello");
     store(make_pkg("busy", "Busy", BUSY, 1));
     EXPECT_LAUNCHER("launcher 2 busy:Busy hello:Hello");
@@ -8452,7 +8498,8 @@ int main(int argc, char **argv) {
         {"the_layout_waits_for_the_screen", the_layout_waits_for_the_screen},
         {"compile_checks_every_file", compile_checks_every_file},
         {"a_voice_turn_hides_the_app", a_voice_turn_hides_the_app},
-        {"a_right_swipe_only_backgrounds", a_right_swipe_only_backgrounds},
+        {"a_right_swipe_ends_the_app", a_right_swipe_ends_the_app},
+        {"a_right_swipe_backgrounds_an_app_that_asks", a_right_swipe_backgrounds_an_app_that_asks},
         {"the_launcher_lists_the_running_app", the_launcher_lists_the_running_app},
         {"launch_holds_the_launcher_until_the_first_frame", launch_holds_the_launcher_until_the_first_frame},
         {"picking_the_running_app", picking_the_running_app},

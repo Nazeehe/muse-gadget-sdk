@@ -371,7 +371,7 @@ void apps_lv_bench_forced(void);
 #define APPS_LV_ITEM_PITCH 170       /* from one app's centre to the next's: the neighbours inside the circle, the next ones off it */
 #define APPS_LV_LAUNCHER_MAX 32      /* apps the carousel holds (the store's most); more are left out */
 /* An edge's band, inside the circle: a swipe up whose press went down this close to the bottom closes the launcher, and a swipe right
- * whose press went down this close to the left puts the app behind (Swipes, above). */
+ * whose press went down this close to the left closes the app (Swipes, above; apps_task.c's on_close). */
 #define APPS_LV_CLOSE_EDGE_PX 40
 #define APPS_LV_LAUNCH_HOLD_MS 3000  /* a pick holds the launcher at most this long for the app's first frame */
 #define APPS_LV_HOLD_KEEP 3          /* the icons a pick keeps through its hold: the centre's and one each side, those on the screen */

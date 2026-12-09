@@ -2178,7 +2178,7 @@ static int dir_of(lv_dir_t dir) {
  * Every swipe on the app, whatever it began on (its objects keep GESTURE_BUBBLE: only the layer stops one). It takes the touch first,
  * whichever way it goes, so no swipe is ever also a tap (S3): the lift sends the pressed object PRESS_LOST and nothing else. Then nothing
  * more while the app isn't in front or a card covers it (a voice turn that hid the layer mid-touch: LVGL doesn't end a touch for a hide),
- * or for a press from before the last reset (S5). A right swipe whose press went down at the left edge puts the app behind (S4); any
+ * or for a press from before the last reset (S5). A right swipe whose press went down at the left edge closes the app (S4: apps_task.c's on_close); any
  * other is the app's, for the widget pressed (lv_indev_get_active_obj: PRESS_LOCK keeps it for the whole touch): the bare layer is no
  * widget's, and the app's side takes it from the widget up to the nearest box with a swipe handler. On the LVGL task, deep in its input
  * read: it posts and returns, and logs nothing.

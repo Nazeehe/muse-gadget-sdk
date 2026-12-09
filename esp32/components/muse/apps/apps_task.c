@@ -1269,6 +1269,19 @@ static void on_message(req_t *r) {
 
 static void on_alarm_launch(uint8_t outcome, uint32_t upto);
 
+/* The app that runs goes in front (show) or behind, and hears show() or hide() when that changes. An app launched in front is shown
+ * from start() on, before its first SHOW (run_locked): a HIDE that comes first puts it behind, its sounds and all, and runs hide().
+ * False when the app ended in the call (call_end). */
+static bool set_shown(bool show) {
+    if (T.shown == show && apps_rt_is_shown(T.rt) == show) {
+        return true;
+    }
+    T.shown = show;
+    call_begin();
+    apps_rt_show(T.rt, show);
+    return call_end();
+}
+
 static void handle(const apps_event_t *ev) {
     switch (ev->type) {
     case APPS_EV_TOUCH:
@@ -1280,18 +1293,19 @@ static void handle(const apps_event_t *ev) {
         }
         break;
     case APPS_EV_SHOW:
-    case APPS_EV_HIDE: {
-        bool show = ev->type == APPS_EV_SHOW;
-        /* An app launched in front is shown from start() on, before its first SHOW (run_locked): a HIDE that comes first puts it
-         * behind, its sounds and all, and runs hide(). */
-        if (app_runs(ev->app_gen) && (T.shown != show || apps_rt_is_shown(T.rt) != show)) {
-            T.shown = show;
-            call_begin();
-            apps_rt_show(T.rt, show);
-            (void)call_end();
+    case APPS_EV_HIDE:
+        if (app_runs(ev->app_gen)) {
+            (void)set_shown(ev->type == APPS_EV_SHOW);
         }
         break;
-    }
+    case APPS_EV_CLOSE:
+        /* The user left the app: it hears hide(), then, unless it asked to stay loaded behind (the background permission), it ends as
+         * a stop ends it (stop() runs, its objects and memory go), so the next launch has its room. */
+        if (app_runs(ev->app_gen) && set_shown(false) && !apps_rt_permits(T.rt, APPS_PERM_BACKGROUND)) {
+            ESP_LOGI(TAG, "close %s: the user left it, and it hasn't the background permission", T.pkg->manifest.id);
+            end_app(END_STOPPED);
+        }
+        break;
     case APPS_EV_RUN:
         on_run(ev->req);
         break;
@@ -1731,7 +1745,8 @@ static void apps_task(void *arg) {
 static void post_from_lvgl(uint8_t type, uint32_t app_gen) {
     apps_event_t ev = {.type = type, .app_gen = app_gen};
     if (xQueueSend(s_queue, &ev, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "the app task's queue is full: %s() is lost", type == APPS_EV_SHOW ? "show" : "hide");
+        ESP_LOGW(TAG, "the app task's queue is full: %s is lost",
+                 type == APPS_EV_SHOW ? "show()" : type == APPS_EV_CLOSE ? "the close (the app stays loaded behind)" : "hide()");
     }
 }
 
@@ -1764,15 +1779,17 @@ static void on_widget_event(uint16_t slot, uint16_t gen, uint8_t event) {
     }
 }
 
-/* A right swipe from the left edge on the layer (apps_lv.h's Swipes), inside LVGL's gesture event. It only backgrounds (Task
- * 11's ruling): no teardown, and no wait for the app task, which may be waiting for this task. */
+/* The user leaves the app: a right swipe from the left edge on the layer (apps_lv.h's Swipes), inside LVGL's gesture event, or the
+ * knob's step right (muse_apps_ui_send_back). The layer goes behind at once, and the app task ends the app unless it has the
+ * background permission (APPS_EV_CLOSE): nothing is torn down here, and nothing waits for the app task, which may be waiting for this
+ * task (Task 11's ruling). */
 static void on_close(void) {
     if (!atomic_load(&s_up)) {
         return;
     }
     apps_touch_closed();  /* a touch of Muse's that plays was the swipe: it is cut at its next read */
     apps_lv_set_front(false);
-    post_from_lvgl(APPS_EV_HIDE, atomic_load(&s_rec->app_gen));
+    post_from_lvgl(APPS_EV_CLOSE, atomic_load(&s_rec->app_gen));
     update_covering();
 }
 

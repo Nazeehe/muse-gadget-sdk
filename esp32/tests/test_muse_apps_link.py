@@ -381,7 +381,7 @@ class GuideAndSkill(unittest.TestCase):
                 "return a sound that is already done, and nothing plays.",
                 # M2: a cut loop isn't started again and the app isn't told; only a hide is followed by show().
                 "A loop stopped this way stays stopped, and nothing tells the app: start it again in `show()`, which comes when the "
-                "app is back in front after a swipe from the left edge or a voice turn.",
+                "app is back in front after a voice turn, or after the launcher brings back an app with `background`.",
                 "The dark, an alarm's ring and a talk press that starts no voice turn don't put the app behind, so no `show()` "
                 "follows them: keep the screen lit with `sys.keep_awake(true)` (the `keep_awake` permission) while a loop should "
                 "play, and let a tap start it again."):
@@ -896,8 +896,9 @@ class GuideAndSkill(unittest.TestCase):
         # below); the right swipe is still an app's, unchanged, and closes no launcher.
         guide = " ".join(GUIDE.read_text().split())
         self.assertIn("There a tap on the app in the middle opens it, a tap on one at a side brings it to the middle, and a swipe up from "
-                      "the bottom edge closes the launcher. A right swipe that starts at the screen's left edge puts the app behind, "
-                      "where it keeps running.", guide)
+                      "the bottom edge closes the launcher. A right swipe that starts at the screen's left edge closes the app: it "
+                      "hears `hide()`, then `stop()`, and ends. An app with the `background` permission is put behind instead, where it "
+                      "keeps running.", guide)
         self.assertNotRegex(guide, r"(?i)right swipe[^.]*\bcloses? the launcher")
 
     def test_guide_says_how_swipes_are_heard(self):
@@ -918,17 +919,20 @@ class GuideAndSkill(unittest.TestCase):
                 f"swipe comes just as the press turns {n['long']} ms old, long_press can come right after the swipe instead).",
                 "The swipe goes to the widget the touch went down on when that widget has a `swipe` handler, else to the nearest box "
                 "around it, up its boxes, that has one, with that box as `w`; with none, nobody hears it.",
-                f"A right swipe that starts within {n['edge']} px of the screen's left edge puts the app behind: the app hears "
-                "`hide()`, not the swipe. Any other right swipe is the app's."):
+                f"A right swipe that starts within {n['edge']} px of the screen's left edge closes the app (with the `background` "
+                "permission, puts it behind): the app hears `hide()`, then `stop()`, not the swipe. Any other right swipe is the "
+                "app's."):
             with self.subTest(sentence[:50]):
                 self.assertIn(sentence, ui)
         for old in ("A right swipe that begins on a widget puts the app behind", "A left swipe that begins on a widget is heard as "
                     "press, release, tap", "A right swipe puts the app behind"):
             with self.subTest(old=old):
                 self.assertNotIn(old, " ".join(guide.split()))
-        # Going behind is the left edge's swipe wherever the guide names it.
-        self.assertIn("function app.hide() end                -- the app went behind (a swipe from the left edge, a voice turn, "
-                      "the launcher)", guide)
+        # The left edge's swipe closes the app (hide(), then stop()) wherever the guide names it, unless it has background.
+        self.assertIn("function app.hide() end                -- the app went behind (a voice turn, the launcher; a swipe from the "
+                      "left edge, then stop() unless it has background)", guide)
+        self.assertIn("function app.stop() end                -- before the app ends (a swipe from the left edge, a stop, a "
+                      "reinstall, sys.exit): store what you need", guide)
         games = " ".join(guide_section(guide, "Games").split())
         tick = header_number("apps_rt.h", "APPS_TIMER_MIN_MS")
         for sentence in (
@@ -936,7 +940,8 @@ class GuideAndSkill(unittest.TestCase):
                 "handler: the box hears every swipe, whichever tile it starts on, as `fn(w, \"swipe\", dir)`.",
                 f"Slide the tiles a step each tick of the game's loop (at most {1000 // tick} times a second: One tick), not all the "
                 "way in the handler.",
-                "`hide()` comes with a swipe from the left edge or a voice turn: pause the game there,",
+                "`hide()` comes with a voice turn, and before `stop()` when the player swipes the game away: pause the game there,",
+                "Store a game in progress in `stop()` and pick it up in `start()`, so the player finds it again.",
                 "A `drag` of 200 px over 200 ms on the box is a swipe, heard as `box#0 swipe left` or the like.",
                 # M3: a widget with its own handlers goes inside the box, where it keeps them and its swipe goes up (swipe_target).
                 "Make that box first and put every other widget inside it, buttons too: a widget with its own handlers keeps them, "
@@ -992,9 +997,10 @@ class GuideAndSkill(unittest.TestCase):
         for phrase in ("the most recently used first; a tap on the app in the middle opens it and a tap on one at a side brings it to "
                        "the middle;",
                        f"a swipe up that starts in the bottom {edge} px of the screen (`APPS_LV_CLOSE_EDGE_PX`) closes it; a right swipe "
-                       f"that starts in the left {edge} px of the screen (the same `APPS_LV_CLOSE_EDGE_PX`, inside the circle) puts the "
-                       "app behind, where it keeps running, and any other swipe is the app's (`fn(w, \"swipe\", dir)`, with no tap: "
-                       "`on_gesture` in `apps_lv.c`).",
+                       f"that starts in the left {edge} px of the screen (the same `APPS_LV_CLOSE_EDGE_PX`, inside the circle) closes the "
+                       "app: the layer goes behind at once, and the app task runs `hide()` and `stop()` and ends it (`APPS_EV_CLOSE`), "
+                       "unless its manifest lists the `background` permission, which keeps it running behind.",
+                       "Any other swipe is the app's (`fn(w, \"swipe\", dir)`, with no tap: `on_gesture` in `apps_lv.c`).",
                        # Task 6a: the launch hold's bound is APPS_LV_LAUNCH_HOLD_MS.
                        f"until the app's first frame, for at most {hold // 1000} s (`APPS_LV_LAUNCH_HOLD_MS`)"):
             with self.subTest(phrase):
@@ -1103,7 +1109,8 @@ class GuideAndSkill(unittest.TestCase):
                 "100 px or more, with an `ms` from 100 to twice that length in px) is heard as one, like `box#0 swipe left`, with no "
                 "tap, and the app stays in front. `heard` names the widget pressed, which can be inside the box whose `swipe` "
                 "handler ran: a swipe goes up its boxes (Touches). A right swipe that starts within "
-                f"{edge} px of the left edge, inside the round screen, puts the app behind, as a finger's does: `front` is false. "
+                f"{edge} px of the left edge, inside the round screen, closes the app as a finger's does (with `background`, puts "
+                "it behind): `front` is false. "
                 f"A drag from {x1}, {y1} to {x2}, {y2} over {ms} ms is one.",
                 "A touch lands only on the app: it plays only while the app runs in front, with no launcher, card or picture over "
                 "it, no voice turn and no finger on the screen, and it is cut (`cut` is true, and a warning says why) the moment "
@@ -1171,11 +1178,11 @@ class GuideAndSkill(unittest.TestCase):
         # gesture's numbers as swipe_numbers has them; the close, the cut and its warning as the sources have them).
         n = swipe_numbers()
         self.assertIn("apps_touch_closed();", c_function((APPS / "apps_task.c").read_text(), "static void on_close(void) {"))
-        self.assertIn("case CUT_SWIPE: cut = \"the drag was a right swipe from the left edge: '%s' went behind, as a finger's "
-                      "would\"; break;", (APPS / "apps_touch.c").read_text())
+        self.assertIn("            cut = \"the drag was a right swipe from the left edge: it closed '%s' as a finger's would (an app "
+                      "with the background \"\n                  \"permission goes behind instead)\";", (APPS / "apps_touch.c").read_text())
         self.assertIn(f"A drag that is LVGL's gesture (more than {n['gesture']} px on one axis, at {n['velocity']} px or more a read) is "
                       "the app's swipe: `heard` lists it as `box#0 swipe left`, with no tap, and the app stays in front. A right swipe "
-                      "from the left edge puts the app behind as a finger's does: the layer's close (`on_close` in `apps_task.c`) tells "
+                      "from the left edge closes the app as a finger's does: the layer's close (`on_close` in `apps_task.c`) tells "
                       "the touch (`apps_touch_closed`), the next read cuts it, and the reply has `front` false, `cut` true and a "
                       "warning that says so.", section)
         bench = " ".join(agents[:agents.index("\n## Muse apps\n")].split())
@@ -1817,7 +1824,7 @@ class GuideAndSkill(unittest.TestCase):
         self.assertIn("vm", has)
         self.assertIn(f"- `sys.has(name)`: whether the gadget has the module name ({', '.join(has)}).", reference)
         valid = re.search(r'#define PERMISSIONS_VALID "([^"]+)"', (APPS / "apps_pkg.c").read_text()).group(1)
-        self.assertEqual(valid, "(valid: sound, alarm, store, keep_awake, vm, muse)")
+        self.assertEqual(valid, "(valid: sound, alarm, store, keep_awake, vm, muse, background)")
         self.assertIn(f"- `manifest: unknown permission '<name>' {valid}`", guide)
         self.assertIn("`vm` (the `vm` module)", guide_section(guide, "Files and the manifest"))
 
@@ -1901,7 +1908,7 @@ class GuideAndSkill(unittest.TestCase):
         for words in ("CANCELLED", "BUSY"):
             with self.subTest(words):
                 self.assertIn(f"- `{words}`: from `muse.ask`, ", guide)
-        self.assertIn("`vm` (the `vm` module) and `muse` (for `muse.ask`)", guide_section(guide, "Files and the manifest"))
+        self.assertIn("`vm` (the `vm` module), `muse` (for `muse.ask`) and `background`", guide_section(guide, "Files and the manifest"))
 
     def test_guide_teaches_connected_apps(self):
         # connected apps Task 5: the guide's "Connected apps" section, which Muse builds a connected app from with no other recipe

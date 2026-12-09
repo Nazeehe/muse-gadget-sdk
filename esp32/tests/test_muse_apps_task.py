@@ -264,8 +264,11 @@ class AppTaskTest(HarnessCase):
     def test_the_layout_waits_for_the_screen_with_a_bound(self):  # C8
         self.run_case("the_layout_waits_for_the_screen")
 
-    def test_a_right_swipe_only_backgrounds(self):  # the close callback only backgrounds
-        self.run_case("a_right_swipe_only_backgrounds")
+    def test_a_right_swipe_ends_the_app(self):  # the close callback (and the knob's step right): hide(), stop(), torn down
+        self.run_case("a_right_swipe_ends_the_app")
+
+    def test_a_right_swipe_backgrounds_an_app_that_asks(self):  # the background permission: hide() only, nothing torn down
+        self.run_case("a_right_swipe_backgrounds_an_app_that_asks")
 
     def test_an_answer_after_the_caller_gave_up_writes_nothing(self):  # C7: every wait bounded
         self.run_case("a_late_answer_writes_nothing")

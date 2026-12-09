@@ -951,8 +951,9 @@ and touches are brought into it (`to_canvas`; `apps_lv_to_screen` for
 `app.control`'s). A scaled layer draws through an offscreen layer, so it costs
 more CPU a frame than the 1.75C's. The knob's detents step the home pages, and
 the app that runs is the page left of the pocket watch: a step left of the watch
-fronts it (`muse_apps_ui_bring_front`) and a step right of it puts it behind
-(`muse_apps_ui_send_back`, as the left edge's swipe does), through
+fronts it (`muse_apps_ui_bring_front`) and a step right of it closes it
+(`muse_apps_ui_send_back`, as the left edge's swipe does: an app with the
+`background` permission goes behind instead), through
 `muse_ui_request_page_step`. Add `MUSE_BENCH=1` for the bench console
 (screenshots, injected touch, `>mem`). Without the option nothing changes.
 
@@ -985,8 +986,10 @@ fronts it (`muse_apps_ui_bring_front`) and a step right of it puts it behind
   middle opens it and a tap on one at a side brings it to the middle; a swipe
   up that starts in the bottom 40 px of the screen (`APPS_LV_CLOSE_EDGE_PX`)
   closes it; a right swipe that starts in the left 40 px of the screen (the
-  same `APPS_LV_CLOSE_EDGE_PX`, inside the circle) puts the app behind, where
-  it keeps running, and any other swipe is the app's (`fn(w, "swipe", dir)`,
+  same `APPS_LV_CLOSE_EDGE_PX`, inside the circle) closes the app: the layer
+  goes behind at once, and the app task runs `hide()` and `stop()` and ends it
+  (`APPS_EV_CLOSE`), unless its manifest lists the `background` permission,
+  which keeps it running behind. Any other swipe is the app's (`fn(w, "swipe", dir)`,
   with no tap: `on_gesture` in `apps_lv.c`). After
   the tap the launcher stays up, taking no touch, until the app's first frame,
   for at most 3 s (`APPS_LV_LAUNCH_HOLD_MS`), so the watch doesn't flash
@@ -1165,7 +1168,7 @@ fronts it (`muse_apps_ui_bring_front`) and a step right of it puts it behind
   the touch too, as one on the screen does. A drag that is LVGL's gesture
   (more than 50 px on one axis, at 3 px or more a read) is the app's swipe:
   `heard` lists it as `box#0 swipe left`, with no tap, and the app stays in
-  front. A right swipe from the left edge puts the app behind as a finger's
+  front. A right swipe from the left edge closes the app as a finger's
   does: the layer's close (`on_close` in `apps_task.c`) tells the touch
   (`apps_touch_closed`), the next read cuts it, and the reply has `front`
   false, `cut` true and a warning that says so.

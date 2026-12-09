@@ -1677,6 +1677,20 @@ static bool rehome_messages(apps_manifest_t *m) {
     return copy != NULL;
 }
 
+/* The sizes on the FAT of the files m lists, in the folder dir: what a load reads into PSRAM. A file stat can't size counts nothing: its
+ * read says what is wrong with it. */
+static size_t stored_bytes(const char *dir, const apps_manifest_t *m) {
+    char path[PATH_CAP];
+    size_t bytes = 0;
+    for (int i = 0; i < m->file_count; i++) {
+        struct stat st;
+        if (join(path, dir, m->files[i]) && stat(path, &st) == 0 && st.st_size > 0) {
+            bytes += (size_t)st.st_size;
+        }
+    }
+    return bytes;
+}
+
 static bool load_flash(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
     if (!apps_id_valid(id) || !installed(id)) {
         put_err(err, n, APPS_STORE_NO_SUCH_APP);
@@ -1707,13 +1721,7 @@ static bool load_flash(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
      * only fronts it, and a run of it admits its heap again once the old copy has gone (apps_task.h). Beside another app
      * that is loaded, what that app's end frees counts for the heap (N3: apps_room_beside, apps_task_footprint), and the
      * other runs on when the load is refused. A file stat can't size counts nothing: its read says what is wrong with it. */
-    size_t bytes = 0;
-    for (int i = 0; i < m->file_count; i++) {
-        struct stat st;
-        if (join(path, dir, m->files[i]) && stat(path, &st) == 0 && st.st_size > 0) {
-            bytes += (size_t)st.st_size;
-        }
-    }
+    size_t bytes = stored_bytes(dir, m);
     char running[APPS_ID_MAX + 1], other[APPS_ID_MAX + 1];
     size_t frees = 0;
     bool runs = apps_task_running(running, sizeof running) && strcmp(running, id) == 0;
@@ -1746,6 +1754,36 @@ static bool load_flash(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
         apps_port_sha256(b->data, b->len, b->sha256);
     }
     return true;
+}
+
+void apps_store_make_room(const char *id) {
+    switch (s_kind) {
+    case APPS_STORAGE_RAM:
+        apps_ram_make_room(id);
+        return;
+    case APPS_STORAGE_FLASH:
+        break;
+    default:
+        return;
+    }
+    if (!apps_id_valid(id) || !installed(id) || quarantined(id)) {
+        return;  /* the load refuses it, in its own words */
+    }
+    apps_manifest_t *m = apps_port_ctl_alloc(sizeof *m);
+    if (m == NULL) {
+        return;  /* the load says what is short */
+    }
+    char why[160], dir[PATH_CAP], path[PATH_CAP];
+    if (read_manifest(id, m, NULL, NULL, why, sizeof why)) {  /* it zeroes m first */
+        /* What the load holds when it admits: the files, and before them the launch's apps_pkg_t and manifest.json's bytes. */
+        struct stat st;
+        path_of(dir, id, NULL);
+        path_of(path, id, "manifest.json");
+        size_t held = sizeof(apps_pkg_t) + (stat(path, &st) == 0 && st.st_size > 0 ? (size_t)st.st_size : APPS_MANIFEST_MAX);
+        (void)apps_task_stop_for_room(id, stored_bytes(dir, m) + held, m->memory_kb);
+    }
+    apps_manifest_clear(m, free);  /* the parse's messages are malloc's (rehome_messages) */
+    apps_port_free(m);
 }
 
 bool apps_store_load(const char *id, apps_pkg_t *pkg, char *err, size_t n) {

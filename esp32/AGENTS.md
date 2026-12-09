@@ -989,7 +989,10 @@ fronts it (`muse_apps_ui_bring_front`) and a step right of it closes it
   same `APPS_LV_CLOSE_EDGE_PX`, inside the circle) closes the app: the layer
   goes behind at once, and the app task runs `hide()` and `stop()` and ends it
   (`APPS_EV_CLOSE`), unless its manifest lists the `background` permission,
-  which keeps it running behind. Any other swipe is the app's (`fn(w, "swipe", dir)`,
+  which keeps it running behind. A launch that doesn't fit beside the app that
+  is loaded, though it would once that app ends, stops it first
+  (`apps_store_make_room`, `apps_task_stop_for_room`): only one app runs, and
+  the launch would replace it anyway. Any other swipe is the app's (`fn(w, "swipe", dir)`,
   with no tap: `on_gesture` in `apps_lv.c`). After
   the tap the launcher stays up, taking no touch, until the app's first frame,
   for at most 3 s (`APPS_LV_LAUNCH_HOLD_MS`), so the watch doesn't flash
@@ -1209,7 +1212,10 @@ fronts it (`muse_apps_ui_bring_front`) and a step right of it closes it
   touched: its files and the reserve must fit in free PSRAM now, and its
   files, its heap and the reserve once the app that runs has ended (counting
   what that end frees: its Lua heap as the VM counts it and its package). A
-  launch short of either is refused and the app that runs keeps running.
+  launch short only of the first stops the app that runs first, as the launch
+  would replace it anyway (`apps_store_make_room`, sized without the apps'
+  heap); one short of the second is refused and the app that runs keeps
+  running.
   Every run is admitted once more, after the app it replaces has gone, with
   room for its heap and the reserve. While the launcher is open its icons are
   in PSRAM too, through the same floor: up to 5 of at most 76,812 bytes each

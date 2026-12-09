@@ -204,6 +204,22 @@ class Store(unittest.TestCase):
     def test_a_load_beside_another_app_counts_what_its_end_frees(self):  # N3: (a) now, (b) once it ends, the other left running
         self.run_case("a_load_beside_another_app_counts_what_its_end_frees")
 
+    def test_make_room_sizes_a_launch_from_the_stored_copy(self):  # the launch's first step: no apps' blocks, the app task told
+        self.run_case("make_room_sizes_a_launch_from_the_stored_copy")
+
+    def test_every_launch_makes_room_before_its_package(self):
+        # A launch's first step (apps_store_make_room) comes before its apps_pkg_t, the first of its blocks from the apps' heap, which the
+        # floor refuses while the app that is loaded holds the room: the console's and the launcher's and the alarms' job, and Muse's
+        # launch and app.send (load_package).
+        for path, head in ((APPS / "apps_console.c", "static void launch_job(void *arg) {"),
+                           (APPS / "apps_control.c", "static apps_pkg_t *load_package(const char *id, cJSON **r) {")):
+            with self.subTest(path.name):
+                source = path.read_text()
+                start = source.index(head)
+                body = source[start:source.index("\n}\n", start)]
+                self.assertIn("apps_store_make_room(", body)
+                self.assertLess(body.index("apps_store_make_room("), body.index("apps_port_realloc(NULL, sizeof *pkg)"))
+
     def test_the_launchers_order_is_the_stores(self):  # P2: installs and launches, across a remount with no clock
         self.run_case("order_follows_installs_and_launches")
 

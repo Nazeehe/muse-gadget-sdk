@@ -159,7 +159,12 @@ static int alloc_fail_in = -1;  /* the new block this many allocations from now 
 static bool alloc_refuse_all;   /* every new block is refused */
 static size_t alloc_refuse_size; /* a new block of exactly this many bytes is refused (0: none) */
 
+static bool floor_refuses;      /* the apps' floor refuses every new block (an app holds the room): the runtime's own still pass */
+
 void *apps_port_realloc(void *ptr, size_t n) {
+    if (ptr == NULL && floor_refuses) {
+        return NULL;
+    }
     if (ptr == NULL && alloc_refuse_size != 0 && n == alloc_refuse_size) {
         return NULL;
     }
@@ -173,8 +178,14 @@ void *apps_port_realloc(void *ptr, size_t n) {
     return block;
 }
 
-/* The runtime's own blocks: the device's lower floor (apps_port.h) is the port's business; here they are the apps' blocks. */
+/* The runtime's own blocks: the device's lower floor (apps_port.h) is the port's business; here they are the apps' blocks, which pass
+ * the apps' floor when a case has it refuse (floor_refuses). */
 void *apps_port_ctl_alloc(size_t n) {
+    if (floor_refuses) {
+        void *block = malloc(n);
+        blocks_held += block != NULL;
+        return block;
+    }
     return apps_port_realloc(NULL, n);
 }
 
@@ -717,6 +728,13 @@ bool apps_ram_load(const char *id, apps_pkg_t *out, char *err, size_t err_len) {
     return true;
 }
 
+static int ram_make_rooms;  /* the RAM store's make_room, counted */
+
+void apps_ram_make_room(const char *id) {
+    (void)id;
+    ram_make_rooms++;
+}
+
 bool apps_ram_has(const char *id) {
     return ram_find(id) >= 0;
 }
@@ -783,6 +801,20 @@ bool apps_task_footprint(char *id, size_t cap, size_t *bytes) {
     snprintf(id, cap, "%s", footprint_id);
     *bytes = footprint_id[0] != '\0' ? footprint_bytes : 0;
     return footprint_id[0] != '\0';
+}
+
+/* The launch's first step asks the app task (apps_task_stop_for_room): what it was told, counted. It stops nothing here. */
+static int room_asks;
+static char room_id[APPS_ID_MAX + 1];
+static size_t room_bytes;
+static unsigned room_kb;
+
+bool apps_task_stop_for_room(const char *id, size_t bytes, unsigned memory_kb) {
+    room_asks++;
+    snprintf(room_id, sizeof room_id, "%s", id);
+    room_bytes = bytes;
+    room_kb = memory_kb;
+    return false;
 }
 
 /* ---- apps_values.h: the RAM map, asked to forget an app that goes, and the write budget, which a case can say is spent ---- */
@@ -2247,6 +2279,36 @@ static void a_load_is_admitted_against_free_psram(void) {
     CHECK(blocks_held == held - 1, "%ld blocks held", blocks_held - held + 1);
 }
 
+/* The launch's first step (apps_store_make_room) sizes the launch from the stored copy without the apps' heap, whose floor refuses while
+ * the app that is loaded holds the room: its manifest is read only to be parsed (the runtime's own floor) and its files are sized on the
+ * FAT. The app task hears id, the files' bytes and the heap, and decides (apps_task_stop_for_room). Nothing is asked for an id that isn't
+ * installed, and nothing is left held. */
+static void make_room_sizes_a_launch_from_the_stored_copy(void) {
+    CHECK(apps_store_mount() == APPS_STORAGE_FLASH, "flash");
+    const file_t files[] = {{"main.lua", "-- main\nreturn {}\n"}, {"util.lua", "return 1\n"}};
+    apps_pkg_t *p = make_pkg("timer", "Timer", "1.0.0", 2, files);
+    bool unchanged;
+    char err[300];
+    CHECK(apps_store_commit(p, &unchanged, err, sizeof err), "commit: %s", err);
+    /* The files, and what the load holds before it admits them: the launch's apps_pkg_t and manifest.json's bytes. */
+    size_t bytes = strlen(files[0].text) + strlen(files[1].text) + sizeof(apps_pkg_t) + p->manifest_len;
+    free_pkg(p);
+    snprintf(footprint_id, sizeof footprint_id, "big");
+    footprint_bytes = (size_t)1300 * 1024;
+    long held = blocks_held;
+    floor_refuses = true;
+    apps_store_make_room("timer");
+    floor_refuses = false;
+    CHECK(room_asks == 1 && strcmp(room_id, "timer") == 0 && room_bytes == bytes && room_kb == 256,
+          "asked %d: '%s' %zu bytes (want %zu), %u KB", room_asks, room_id, room_bytes, bytes, room_kb);
+    CHECK(blocks_held == held, "%ld blocks held", blocks_held - held);
+    apps_store_make_room("nosuch");
+    apps_store_make_room("Bad id");
+    CHECK(room_asks == 1, "asked for an app the store hasn't: %d", room_asks);
+    CHECK(ram_make_rooms == 0, "the RAM store's: %d", ram_make_rooms);
+    footprint_id[0] = '\0';
+}
+
 /* N3: a load beside another app that is loaded is admitted twice, and the other is left alone: (a) free PSRAM now holds the files
  * and APPS_RAM_RESERVE; (b) free PSRAM now and what the other's end frees (its Lua heap and package: apps_task_footprint) hold the
  * files, the heap and the reserve. Short of (b) even its end leaves no room, and the refusal says so; short of (a) alone the other
@@ -2368,6 +2430,7 @@ static const case_t CASES[] = {
     {"out_of_memory_reading_the_manifest", out_of_memory_reading_the_manifest},
     {"a_load_is_admitted_against_free_psram", a_load_is_admitted_against_free_psram},
     {"a_load_beside_another_app_counts_what_its_end_frees", a_load_beside_another_app_counts_what_its_end_frees},
+    {"make_room_sizes_a_launch_from_the_stored_copy", make_room_sizes_a_launch_from_the_stored_copy},
 };
 
 /* X: whatever a case leaves of the apps' heap besides the RAM store's copies, which the harness frees here, is a leak. */

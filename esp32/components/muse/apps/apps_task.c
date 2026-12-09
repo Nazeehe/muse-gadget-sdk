@@ -173,6 +173,7 @@ typedef struct {
     const char *event, *data;   /* a message's, in the block: NUL-terminated, data data_len bytes */
     size_t data_len;
     bool by_id;                 /* a run's: a launch by id, which fronts an app of pkg's id that runs (F10) */
+    bool for_room;              /* a stop's: for a launch's room (apps_task_stop_for_room) */
     uint32_t alarm_upto;        /* a run's: the identity of a launch for alarms (apps_alarm_wanted), or 0 */
     apps_status_t *st;          /* the caller's buffers */
     char *err;
@@ -319,6 +320,10 @@ static atomic_bool s_covering;  /* the LVGL task's: the layer is in front or a c
 static atomic_uint s_launch_refusals;
 /* Of those, the ones for want of memory (for_memory), counted before the total: the glue tries the pick once more for one. */
 static atomic_uint s_launch_memory_refusals;
+/* The app_gen of the app last stopped for a launch's room (apps_task_stop_for_room; 0 for none), set by the app task before its end posts
+ * its back request: the LVGL task leaves the launcher's hold to the launch then (follow_front), so the watch doesn't show between the
+ * launcher and the app, and a refusal of the launch still finds the hold to end, with its card. Internal, as an atomic. */
+static atomic_uint s_room_stop_gen;
 
 /* The words a refusal for want of memory begins with: an admission's (APPS_MSG_SHORT_*, apps_pkg.h), or a block the floor or the heap
  * refused while the app was loaded or made (the store's and apps_rt_new's "out of memory: ..."). */
@@ -1309,10 +1314,19 @@ static void handle(const apps_event_t *ev) {
     case APPS_EV_RUN:
         on_run(ev->req);
         break;
-    case APPS_EV_STOP:
+    case APPS_EV_STOP: {
+        req_t *r = ev->req;
+        if (r->for_room) {
+            if (!wanted(r)) {
+                complete(r, false, NULL);  /* its launch gave up waiting and went on without the room: the app stays */
+                break;
+            }
+            atomic_store(&s_room_stop_gen, T.gen);
+        }
         end_app(END_STOPPED);
-        complete(ev->req, true, NULL);
+        complete(r, true, NULL);
         break;
+    }
     case APPS_EV_COMPILE:
         on_compile(ev->req);
         break;
@@ -1980,7 +1994,9 @@ static void follow_front(void) {
         }
         L.want_front = L.front_before_turn = false;
         follow_refusals();  /* a refusal for memory said before this back: the pick is tried again */
-        end_hold();  /* no app to show (main.lua gave none, or the app ended): the launcher holds for nothing */
+        if (gen != atomic_load(&s_room_stop_gen)) {
+            end_hold();  /* no app to show (main.lua gave none, or the app ended): the launcher holds for nothing */
+        }  /* else the app was stopped for a launch's room: the launch ends the hold (its first frame, its refusal, the bound) */
     } else if (!atomic_load(&s_rec->hung)) {
         L.want_front = true;  /* a hung app stays behind */
     }
@@ -2555,7 +2571,8 @@ void apps_task_launch_refused(const char *why) {
     atomic_fetch_add(&s_launch_refusals, 1);
 }
 
-bool apps_task_stop(char *err, size_t err_len) {
+/* apps_task_stop, and apps_task_stop_for_room's (for_room: see APPS_EV_STOP). */
+static bool stop_current(bool for_room, char *err, size_t err_len) {
     char why[128] = "";
     const char *refused = refusal(true);
     req_t *r = refused == NULL ? new_req(REQ_STOP, 0) : NULL;
@@ -2563,6 +2580,7 @@ bool apps_task_stop(char *err, size_t err_len) {
     if (refused != NULL || r == NULL) {
         put_text(why, sizeof why, refused != NULL ? refused : "out of memory: no room for the request");
     } else {
+        r->for_room = for_room;
         r->err = why;  /* the caller's own buffer, which outlives its wait */
         r->err_len = sizeof why;
         int64_t until = apps_port_mono_ms() + APPS_TASK_WAIT_MS;
@@ -2580,6 +2598,27 @@ bool apps_task_stop(char *err, size_t err_len) {
     }
     put_text(err, err_len, why);
     return ok;
+}
+
+bool apps_task_stop(char *err, size_t err_len) {
+    return stop_current(false, err, err_len);
+}
+
+bool apps_task_stop_for_room(const char *id, size_t bytes, unsigned memory_kb) {
+    char other[APPS_ID_MAX + 1];
+    size_t frees = 0;
+    if (id == NULL || !apps_task_footprint(other, sizeof other, &frees) || strcmp(other, id) == 0) {
+        return false;
+    }
+    size_t free_now = apps_port_psram_free();
+    size_t after = frees > SIZE_MAX - free_now ? SIZE_MAX : free_now + frees;
+    if (apps_room_beside(free_now, id, bytes, memory_kb, other, frees, NULL, 0) || !apps_room(after, id, bytes, memory_kb, NULL, 0)) {
+        return false;  /* it fits beside the other, or even the other's end wouldn't make room: the admission says which */
+    }
+    ESP_LOGI(TAG, "launch %s: stopping %s first: %s fits only once it has ended (%u KB free, %u KB once it ends)", id, other, id,
+             (unsigned)(free_now / 1024), (unsigned)(after / 1024));
+    char why[128];
+    return stop_current(true, why, sizeof why);  /* a failure logs why */
 }
 
 char *apps_task_message(const char *id, const char *event, const char *data_json, bool show, int timeout_ms, char *err,

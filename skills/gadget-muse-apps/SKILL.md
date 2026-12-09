@@ -584,7 +584,7 @@ What the gadget says, and what to do. `<...>` stands for a name or number in the
 - `the gadget keeps at most 32 apps; remove one first`: remove an app with `app.control`.
 - `the gadget is short of memory for <id>: <n> KB free, <n> KB needed; restart it or install a smaller app`: lower `memory_kb` or the images, or stop the app that runs first.
 - `the gadget is short of memory for <id>: <n> KB free once <id> ends, <n> KB needed; restart the gadget or install a smaller app`: even with the app that runs stopped there isn't room: lower `memory_kb` or the images. The app that runs keeps running.
-- `the gadget is short of memory to load <id> while <id> runs: <n> KB free, <n> KB needed; stop <id>, then launch <id>`: there is room once the app that runs has stopped: stop it with `app.control`, then launch the app again.
+- `the gadget is short of memory to load <id> while <id> runs: <n> KB free, <n> KB needed; stop <id>, then launch <id>`: there is room once the app that runs has stopped, and the launch, which stops it first when it must, couldn't (it was busy): stop it with `app.control`, then launch the app again.
 - `reading <file>: out of memory; <id> is running, and an update needs room for two copies of it: stop it, then install again`: stop the app with `app.control`, then install it again.
 - `the app stopped responding; no app can run until its stuck call returns or the gadget restarts`: a hung call; ask the user to restart the gadget.
 - `the app task is busy; try again`: try again in a moment.

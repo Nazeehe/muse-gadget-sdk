@@ -626,6 +626,7 @@ static void launch_job(void *arg) {
         apps_port_free(job);
         return;
     }
+    apps_store_make_room(job->id);  /* the app that is loaded ends first when the launch needs its room */
     apps_pkg_t *pkg = apps_port_realloc(NULL, sizeof *pkg);
     snprintf(job->why, sizeof job->why, "out of memory: no room to load the app");
     if (pkg != NULL && apps_store_load(job->id, pkg, job->why, sizeof job->why)) {

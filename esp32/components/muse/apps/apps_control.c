@@ -367,6 +367,7 @@ static apps_pkg_t *load_package(const char *id, cJSON **r) {
     if (!apps_result_installed(id, r)) {
         return NULL;
     }
+    apps_store_make_room(id);  /* the app that is loaded ends first when the launch needs its room */
     apps_pkg_t *pkg = apps_port_realloc(NULL, sizeof *pkg);
     if (pkg == NULL) {
         *r = apps_result_failure(APPS_ERR_OUT_OF_MEMORY, "out of memory: no room to load the app");

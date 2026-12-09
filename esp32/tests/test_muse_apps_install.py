@@ -198,6 +198,9 @@ class Install(unittest.TestCase):
     def test_a_ram_load_beside_another_app_counts_what_its_end_frees(self):  # N3: (a) now, (b) once it ends; drops only when short
         self.run_case("a_ram_load_beside_another_app_counts_what_its_end_frees")
 
+    def test_the_ram_store_stops_the_app_whose_room_a_load_needs(self):  # make_room's sizing; the load asks again after its drops
+        self.run_case("the_ram_store_stops_the_app_whose_room_a_load_needs")
+
     def test_results_are_utf8(self):  # T2: a compile error quoting bytes that aren't UTF-8; a long cut between characters
         results, _ = self.run_case("results_are_utf8")  # every result decoded strictly (run_case)
         self.assertIn("local caf? = = 1 -- ?", results[0]["error"]["message"])

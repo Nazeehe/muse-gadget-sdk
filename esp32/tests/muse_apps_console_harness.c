@@ -553,6 +553,15 @@ static const char *store_load_refusal;
 
 static int64_t store_load_ms;  /* the time a load takes, which a case sets */
 
+/* The launch's first step (apps_store_make_room): the launches the cases ask for, counted, with the last one's id. */
+static int make_rooms;
+static char make_room_id[APPS_ID_MAX + 1];
+
+void apps_store_make_room(const char *id) {
+    make_rooms++;
+    snprintf(make_room_id, sizeof make_room_id, "%s", id);
+}
+
 bool apps_store_load(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
     fake_ms += store_load_ms;
     if (store_load_refusal != NULL) {
@@ -848,6 +857,11 @@ bool apps_task_footprint(char *id, size_t cap, size_t *bytes) {
     snprintf(id, cap, "%s", "");
     *bytes = 0;
     return false;
+}
+
+bool apps_task_stop_for_room(const char *id, size_t bytes, unsigned memory_kb) {
+    (void)id, (void)bytes, (void)memory_kb;
+    return false;  /* nothing is loaded */
 }
 
 void apps_task_status(apps_status_t *st) {
@@ -1336,11 +1350,14 @@ static void launch_runs_an_installed_app(void) {
     EXPECT("@app.err {\"op\":\"launch\",\"id\":\"nosuch\",\"message\":\"no such app on the gadget\"}\n");
     install_hello();
     CHECK(runs == 0, "installed, not run");
+    int rooms = make_rooms;
     CHECK(line("app.launch hello"), "launch");
     EXPECT("");
     run_jobs();
     CHECK(runs == 1 && run_front && run_settle == APPS_SETTLE_MS && strcmp(run_id, "hello") == 0, "run: %d %d %d %s",
           runs, run_front, run_settle, run_id);
+    CHECK(make_rooms == rooms + 1 && strcmp(make_room_id, "hello") == 0, "the launch's first step: %d, '%s'", make_rooms - rooms,
+          make_room_id);
     EXPECT_LINE("@app {\"op\":\"launch\",\"ok\":true,\"payload\":{\"id\":\"hello\",\"version\":\"1.0.0\",",
                 "\"storage\":\"ram\"", "\"path\":\"main.lua\"", "\"state\":\"running\"", "\"log\":[\"hello from start\"]");
     /* A crash, without "installed but ". */
@@ -1380,11 +1397,13 @@ static void stop_reports_the_task(void) {
  * submit adds no line of its own (apps_io_submit logs why, once). */
 static void launch_by_id_prints_nothing(void) {
     install_hello();
-    int before = runs;
+    int before = runs, rooms = make_rooms;
     CHECK(muse_apps_launch("hello", false), "queued");
     EXPECT("");
     run_jobs();
     EXPECT("");
+    CHECK(make_rooms == rooms + 1 && strcmp(make_room_id, "hello") == 0, "the launch's first step: %d, '%s'", make_rooms - rooms,
+          make_room_id);
     CHECK(runs == before + 1 && !run_front && run_settle == 0 && strcmp(run_id, "hello") == 0,
           "run behind with no settle: runs %d front %d settle %d id %s", runs - before, run_front, run_settle, run_id);
     CHECK(runs_by_id == 1, "a launch by id runs by id (F10: the app task fronts the app if it runs by then): %d",
@@ -1431,11 +1450,13 @@ static void launch_by_id_prints_nothing(void) {
  * run, said or told. A run that says its alarms are gone (they went while the app was loaded) is quiet too, and tells nothing. */
 static void launch_for_alarms_tells_the_app_task_what_came_of_it(void) {
     install_hello();
-    int before = alarm_runs;
+    int before = alarm_runs, rooms = make_rooms;
     CHECK(muse_apps_launch_alarm("hello", 7), "queued");
     EXPECT("");
     run_jobs();
     EXPECT("");
+    CHECK(make_rooms == rooms + 1 && strcmp(make_room_id, "hello") == 0, "the launch's first step: %d, '%s'", make_rooms - rooms,
+          make_room_id);
     CHECK(wanted_calls == 1 && wanted_upto == 7 && strcmp(wanted_id, "hello") == 0, "asked first: %d calls, %u, %s", wanted_calls, wanted_upto,
           wanted_id);
     CHECK(alarm_runs == before + 1 && alarm_run_upto == 7 && run_front && run_settle == 0 && strcmp(run_id, "hello") == 0,
@@ -2312,6 +2333,7 @@ static void control_launch_stop_remove(void) {
     const char *code = NULL, *err = NULL;
     int tag;
     /* launch */
+    int rooms = make_rooms;
     CHECK(muse_apps_launch_async("hello", on_done, &tag, &code, &err), "not queued: %s: %s", code, err);
     CHECK(n_jobs == 1 && dones == 0, "queued, not run");
     memset(&status_record, 0, sizeof status_record);
@@ -2322,6 +2344,8 @@ static void control_launch_stop_remove(void) {
     run_jobs();
     CHECK(dones == 1 && done_ctx == &tag, "done once, with its ctx");
     CHECK(runs_by_id == 1 && run_front && run_settle == APPS_SETTLE_MS && strcmp(run_id, "hello") == 0, "run by id, in front, settled");
+    CHECK(make_rooms == rooms + 1 && strcmp(make_room_id, "hello") == 0, "the launch's first step: %d, '%s'", make_rooms - rooms,
+          make_room_id);
     CHECK_AT(done_result, "ok", "true");
     CHECK_AT(done_result, "payload.state", "running");
     CHECK_AT(done_result, "payload.id", "hello");
@@ -2329,8 +2353,10 @@ static void control_launch_stop_remove(void) {
     CHECK_AT(done_result, "payload.storage", "ram");
     CHECK_AT(done_result, "payload.hint", APPS_RAM_HINT);
     /* Not on the gadget; refused by the store (the quarantine); crashed in start(); no store yet. */
+    rooms = make_rooms;
     CHECK(muse_apps_launch_async("nosuch", on_done, NULL, &code, &err), "queued");
     run_jobs();
+    CHECK(make_rooms == rooms, "a launch of an app the store hasn't makes no room");
     CHECK_AT(done_result, "error.code", "not_found");
     CHECK_AT(done_result, "error.message", NOT_FOUND("nosuch"));
     store_load_refusal = "hello was running during two restarts in a row; reinstall it to run it again";

@@ -328,6 +328,16 @@ bool apps_task_touch_alive(uint32_t gen);
 bool apps_task_footprint(char *id, size_t cap, size_t *bytes);
 
 /*
+ * N3's way out, for a launch's load of app id (bytes of files still to read, a heap of memory_kb) beside the app that is loaded: when
+ * the load fits only once that app has ended (apps_room_beside's (b) holds and (a) doesn't), that app is stopped first (its stop() runs,
+ * as apps_task_stop), since the launch would replace it anyway, and the user never meets "stop it, then launch". True when it was
+ * stopped (the caller admits the load again, with nothing beside it). False, leaving it as it is, when none is loaded, it is id, the
+ * load fits beside it, even its end wouldn't make room (the refusal stands), or the stop failed (a W log line says why). It logs the
+ * stop. The store's load, on the I/O worker; any task but the app task.
+ */
+bool apps_task_stop_for_room(const char *id, size_t bytes, unsigned memory_kb);
+
+/*
  * Sends message(event, data_json) to the app id, which must be the one running (Link's app.send starts a stored app that
  * isn't first: muse_apps_send, apps_control.c, on the I/O worker), and returns its reply: JSON text in a block of apps_port_realloc that the caller frees with
  * apps_port_free ("null" when the handler returned nothing). data_json is JSON text, or NULL or "" for nil. With show,

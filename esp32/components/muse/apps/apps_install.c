@@ -1107,6 +1107,14 @@ static bool pkg_copy(const apps_pkg_t *src, apps_pkg_t *out) {
     return ok;
 }
 
+void apps_ram_make_room(const char *id) {
+    int i = ram_find(id);
+    if (i >= 0) {
+        /* The copy, and the launch's apps_pkg_t, which is held when the load admits it. */
+        (void)apps_task_stop_for_room(id, copy_bytes(s_ram[i], false) + sizeof(apps_pkg_t), s_ram[i]->manifest.memory_kb);
+    }
+}
+
 bool apps_ram_load(const char *id, apps_pkg_t *out, char *err, size_t err_len) {
     if (out == NULL) {
         return false;
@@ -1125,6 +1133,11 @@ bool apps_ram_load(const char *id, apps_pkg_t *out, char *err, size_t err_len) {
     bool room = ram_room(id, copy_bytes(s_ram[i], false), s_ram[i]->manifest.memory_kb, beside ? other : NULL, frees, &dropped, err,
                          err_len);
     i = ram_find(id);  /* it stays, a little nearer the front */
+    if (!room && beside && apps_task_stop_for_room(id, copy_bytes(s_ram[i], false), s_ram[i]->manifest.memory_kb)) {
+        /* The packages dropped for it made what apps_ram_make_room didn't count: the other app's end now makes the rest. */
+        room = ram_room(id, copy_bytes(s_ram[i], false), s_ram[i]->manifest.memory_kb, NULL, 0, &dropped, err, err_len);
+        i = ram_find(id);
+    }
     bool ok = room && pkg_copy(s_ram[i], out);
     if (room && !ok) {
         snprintf(err, err_len, "out of memory: no room to load the app");

@@ -274,6 +274,28 @@ bool apps_task_footprint(char *id, size_t cap, size_t *bytes) {
     return footprint_app[0] != '\0';
 }
 
+/* The RAM store asks the app task to stop the app that is loaded for a load's room (apps_task_stop_for_room): what it was told, counted.
+ * It stops nothing unless a case says it does (room_stop_ok): then the app that is loaded ends, and what its end frees is free. */
+static int room_asks;
+static char room_id[APPS_ID_MAX + 1];
+static size_t room_bytes;
+static unsigned room_kb;
+static bool room_stop_ok;
+
+bool apps_task_stop_for_room(const char *id, size_t bytes, unsigned memory_kb) {
+    room_asks++;
+    snprintf(room_id, sizeof room_id, "%s", id);
+    room_bytes = bytes;
+    room_kb = memory_kb;
+    if (!room_stop_ok || footprint_app[0] == '\0') {
+        return false;
+    }
+    psram_total += footprint_frees;
+    footprint_app[0] = running_app[0] = '\0';
+    footprint_frees = 0;
+    return true;
+}
+
 static char listed[1024]; /* the launcher's list as the store last gave it: "id:name id:name ..." */
 static int listings;
 
@@ -1813,6 +1835,41 @@ static void a_ram_load_beside_another_app_counts_what_its_end_frees(void) {
     CHECK(apps_ram_remove("big") && apps_ram_remove("small"), "the store emptied");
 }
 
+/* The launch's first step over the RAM store (apps_ram_make_room) tells the app task id's copy and the launch's apps_pkg_t, and its heap;
+ * nothing for an id it hasn't. A load beside an app that blocks it even once packages were dropped (whose room the first step didn't
+ * count) asks the app task once more, and loads once that app has stopped. */
+static void the_ram_store_stops_the_app_whose_room_a_load_needs(void) {
+    char err[300];
+    commit_pkg(make_big("big", 200 * KB));
+    commit_pkg(make_big("small", 20 * KB));
+    apps_pkg_t *p = make_big("small", 20 * KB);
+    size_t need = need_of(p, false), heap = (size_t)p->manifest.memory_kb * 1024, copy_bytes = need - heap - APPS_RAM_RESERVE;
+    unsigned kb = p->manifest.memory_kb;
+    free_pkg(p);
+    int asks = room_asks;
+    apps_ram_make_room("small");
+    CHECK(room_asks == asks + 1 && strcmp(room_id, "small") == 0 && room_bytes == copy_bytes + sizeof(apps_pkg_t) && room_kb == kb,
+          "asked %d: '%s' %zu bytes (want %zu), %u KB", room_asks - asks, room_id, room_bytes, copy_bytes + sizeof(apps_pkg_t), room_kb);
+    apps_ram_make_room("nosuch");
+    CHECK(room_asks == asks + 1, "asked for an app the store hasn't");
+    /* Room once big ends, not now: the load asks again, big stops, and small loads. */
+    snprintf(running_app, sizeof running_app, "big");
+    snprintf(footprint_app, sizeof footprint_app, "big");
+    footprint_frees = (size_t)2 << 20;
+    apps_pkg_t *copy = apps_port_realloc(NULL, sizeof *copy);
+    CHECK(copy != NULL, "no memory");
+    psram_total = port_held + need - heap - 1;
+    room_stop_ok = true;
+    CHECK(apps_ram_load("small", copy, err, sizeof err), "once big stopped: %s", err);
+    CHECK(room_asks == asks + 2 && strcmp(room_id, "small") == 0, "asked once more: %d", room_asks - asks);
+    CHECK(footprint_app[0] == '\0', "big stopped");
+    room_stop_ok = false;
+    apps_pkg_free(copy, apps_port_free);
+    apps_port_free(copy);
+    psram_total = (size_t)1 << 30;
+    CHECK(apps_ram_remove("big") && apps_ram_remove("small"), "the store emptied");
+}
+
 /* Whether s is valid UTF-8, and (printed JSON, which escapes them) with no raw control byte unless controls. */
 static bool utf8_ok(const char *s, bool controls) {
     const unsigned char *p = (const unsigned char *)s, *end = p + strlen(s);
@@ -2055,6 +2112,7 @@ int main(int argc, char **argv) {
         {"ram_store", ram_store},
         {"ram_budget", ram_budget},
         {"a_ram_load_beside_another_app_counts_what_its_end_frees", a_ram_load_beside_another_app_counts_what_its_end_frees},
+        {"the_ram_store_stops_the_app_whose_room_a_load_needs", the_ram_store_stops_the_app_whose_room_a_load_needs},
         {"results_are_utf8", results_are_utf8},
         {"status_json", status_json},
         {"out_of_memory", out_of_memory},

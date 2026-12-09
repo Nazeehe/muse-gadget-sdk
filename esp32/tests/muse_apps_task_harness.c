@@ -357,7 +357,13 @@ static const char *watched_label(const void *ptr, char *out, size_t cap) {
 static bool ui_held_by_me(void);
 static void forget_table(const void *ptr);
 
-void *apps_port_realloc(void *ptr, size_t n) {
+size_t apps_port_psram_free(void);
+
+/* A case's: the device's floors (apps_port.h), against apps_port_psram_free: apps_port_realloc refuses growth that would leave less than
+ * APPS_RAM_RESERVE, apps_port_ctl_alloc less than APPS_CTL_RESERVE. Off, nothing is refused. */
+static atomic_bool port_floor;
+
+static void *port_grow(void *ptr, size_t n, size_t reserve) {
     if (n == 0) {
         error("apps_port_realloc(%p, 0)", ptr);
     }
@@ -366,6 +372,12 @@ void *apps_port_realloc(void *ptr, size_t n) {
     }
     block_t *b = ptr != NULL ? (block_t *)ptr - 1 : NULL;
     size_t old = b != NULL ? b->size : 0;
+    if (atomic_load(&port_floor) && n > old) {
+        size_t free_now = apps_port_psram_free();
+        if (free_now < n - old || free_now - (n - old) < reserve) {
+            return NULL;
+        }
+    }
     block_t *nb = realloc(b, sizeof *nb + n);
     if (nb == NULL) {
         return NULL;
@@ -377,9 +389,13 @@ void *apps_port_realloc(void *ptr, size_t n) {
     return nb + 1;
 }
 
-/* The runtime's own blocks: the device's lower floor (apps_port.h) is the port's business; here they are the apps' blocks. */
+void *apps_port_realloc(void *ptr, size_t n) {
+    return port_grow(ptr, n, APPS_RAM_RESERVE);
+}
+
+/* The runtime's own blocks: the apps' blocks here, with the lower floor when a case turns the floors on (port_floor). */
 void *apps_port_ctl_alloc(size_t n) {
-    return apps_port_realloc(NULL, n);
+    return n > APPS_CTL_MAX ? apps_port_realloc(NULL, n) : port_grow(NULL, n, APPS_CTL_RESERVE);
 }
 
 void apps_port_free(void *ptr) {
@@ -1105,10 +1121,17 @@ bool apps_store_commit(const apps_pkg_t *pkg, bool *unchanged, char *err, size_t
 
 static char quarantined[APPS_ID_MAX + 1];  /* an app the store quarantined: its loads are refused as apps_store.c refuses them */
 
+static char damaged[APPS_ID_MAX + 1];  /* an app whose stored copy the load finds damaged (once its launch's first step has run) */
+
 bool apps_store_load(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
     if (strcmp(id, quarantined) == 0) {
         memset(pkg, 0, sizeof *pkg);
         snprintf(err, n, "%s was running during two restarts in a row; reinstall it to run it again", id);
+        return false;
+    }
+    if (strcmp(id, damaged) == 0) {
+        memset(pkg, 0, sizeof *pkg);
+        snprintf(err, n, "the stored copy of %s is damaged (main.lua: it ends early); install it again", id);
         return false;
     }
     return apps_ram_load(id, pkg, err, n);
@@ -1116,6 +1139,10 @@ bool apps_store_load(const char *id, apps_pkg_t *pkg, char *err, size_t n) {
 
 bool apps_store_has(const char *id) {
     return apps_ram_has(id);
+}
+
+void apps_store_make_room(const char *id) {
+    apps_ram_make_room(id);  /* the real decision: apps_task_stop_for_room */
 }
 
 int apps_store_list(char ids[][APPS_ID_MAX + 1], char names[][25], int max) {
@@ -8212,6 +8239,83 @@ static void a_launch_beside_a_big_app_counts_what_its_end_frees(void) {
     on_worker(empty_store_job, NULL);
 }
 
+/* The user's case (2026-12-08): an app that stays loaded behind (the background permission) holds so much that free PSRAM is under the
+ * apps' floor, which refuses every block of the apps' heap, so nothing of a pick's app could be read beside it. The launch's first step
+ * (apps_store_make_room) stops it (its stop() runs), since the launch replaces it anyway, and the pick runs: no "stop big, then launch
+ * hello", and no card. huge, short even once big has gone, leaves big running, refused as before. */
+static void a_pick_stops_the_loaded_app_whose_room_it_needs(void) {
+    char err[300], running[APPS_ID_MAX + 1];
+    const file_t big_files[] = {LUA("main.lua", APP_BIG)};
+    store(make_pkg("hello", "Hello", HELLO, 1));
+    apps_pkg_t *huge = make_pkg("huge", "Huge", HELLO, 1);
+    huge->manifest.memory_kb = 4096;
+    store(huge);
+    apps_pkg_t *big = with_perms(make_pkg("big", "Big", big_files, 1), APPS_PERM_BACKGROUND);
+    big->manifest.memory_kb = 1024;
+    CHECK(apps_task_run(big, true, 50, NULL, err, sizeof err), "run big: %s", err);
+    int left = mark();
+    ON_LVGL(swipe_job, NULL);  /* big stays loaded behind */
+    WAIT(left, "front 0");
+    /* A byte under the floor while big runs; big's end frees its 400 KB string and more, past hello's copy, heap and reserve. */
+    atomic_store(&psram_total, held_now(&port_held) + APPS_RAM_RESERVE - 1);
+    atomic_store(&port_floor, true);
+    int picked = mark();
+    muse_apps_open_launcher();
+    WAIT(picked, "launcher ");
+    ON_LVGL(pick_job, "hello");
+    WAIT(picked, "log I launch hello: stopping big first: hello fits only once it has ended (");
+    WAIT(picked, "log I stop big: stopped, peak ");
+    WAIT(picked, "log I launch hello (256 KB)");
+    WAIT(picked, "print hello start");
+    ORDERED(picked, "print big stop", "log I launch hello (256 KB)");
+    /* big's end leaves the launcher's hold to the launch: it ends at hello's first frame, so the watch never shows between them. */
+    WAIT(picked, "hide cards");
+    ORDERED(picked, "log I launch hello (256 KB)", "hide cards");
+    ABSENT(picked, "log W launch hello");
+    ABSENT(picked, "refusal ");
+    CHECK(apps_task_running(running, sizeof running) && strcmp(running, "hello") == 0, "hello runs: '%s'", running);
+    /* A load refused once big has stopped for it (a copy found damaged) still finds the hold, and its card says why. */
+    atomic_store(&port_floor, false);
+    atomic_store(&psram_total, 0);
+    CHECK(stop_app(err, sizeof err), "stop hello: %s", err);
+    big = with_perms(make_pkg("big", "Big", big_files, 1), APPS_PERM_BACKGROUND);
+    big->manifest.memory_kb = 1024;
+    CHECK(apps_task_run(big, false, 50, NULL, err, sizeof err), "run big behind: %s", err);
+    atomic_store(&psram_total, held_now(&port_held) + APPS_RAM_RESERVE - 1);
+    atomic_store(&port_floor, true);
+    snprintf(damaged, sizeof damaged, "hello");
+    int refused = mark();
+    muse_apps_open_launcher();
+    WAIT(refused, "launcher ");
+    ON_LVGL(pick_job, "hello");
+    WAIT(refused, "log I stop big: stopped, peak ");
+    int said = WAIT(refused, "log W launch hello: the stored copy of hello is damaged");
+    int closed = WAIT(refused, "hide cards");
+    CHECK(closed > said, "held until the refusal (%d), closed on it (%d)", said, closed);
+    WAIT(refused, "refusal Hello | the stored copy of hello is damaged (main.lua: it ends early); install it again");
+    damaged[0] = '\0';
+    /* huge beside big, under the floor: even big's end leaves no room for its 4 MB heap, so big isn't stopped and the launch is refused
+     * (by its first block of the apps' heap, under the floor: "out of memory: no room to load the app"), and big runs on. */
+    atomic_store(&port_floor, false);
+    atomic_store(&psram_total, 0);
+    big = with_perms(make_pkg("big", "Big", big_files, 1), APPS_PERM_BACKGROUND);
+    big->manifest.memory_kb = 1024;
+    CHECK(apps_task_run(big, false, 50, NULL, err, sizeof err), "run big again: %s", err);
+    atomic_store(&psram_total, held_now(&port_held) + APPS_RAM_RESERVE - 1);
+    atomic_store(&port_floor, true);
+    int from = mark();
+    launch("huge", true);
+    WAIT(from, "log W launch huge: ");
+    atomic_store(&port_floor, false);  /* the refusal is in: the rounds' syncs make packages of their own */
+    atomic_store(&psram_total, 0);
+    ROUNDS();
+    CHECK(apps_task_running(running, sizeof running) && strcmp(running, "big") == 0, "big runs on: '%s'", running);
+    ABSENT(from, "log I launch huge: stopping");
+    ABSENT(from, "log I stop big");
+    CHECK(stop_app(err, sizeof err), "stop: %s", err);
+    on_worker(empty_store_job, NULL);
+}
+
 #endif
 
 /* ---- The vm module on the app task (connected apps Task 3) ---- */
@@ -8648,6 +8752,7 @@ int main(int argc, char **argv) {
         {"a_launch_of_a_store_app_does_not_wait_for_its_own_load", a_launch_of_a_store_app_does_not_wait_for_its_own_load},
         {"an_alarm_launch_of_an_app_that_exits_in_start_is_given_up", an_alarm_launch_of_an_app_that_exits_in_start_is_given_up},
         {"a_launch_beside_a_big_app_counts_what_its_end_frees", a_launch_beside_a_big_app_counts_what_its_end_frees},
+        {"a_pick_stops_the_loaded_app_whose_room_it_needs", a_pick_stops_the_loaded_app_whose_room_it_needs},
 #endif
     };
     if (argc != 2) {

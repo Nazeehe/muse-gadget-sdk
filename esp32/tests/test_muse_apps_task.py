@@ -829,6 +829,9 @@ class AppTaskStoreTest(HarnessCase):
     def test_a_launch_beside_a_big_app_counts_what_its_end_frees(self):  # N3: admitted against big's heap and package; huge refused up front
         self.run_case("a_launch_beside_a_big_app_counts_what_its_end_frees")
 
+    def test_a_pick_stops_the_loaded_app_whose_room_it_needs(self):  # under the floor beside big: big stopped first, the pick runs
+        self.run_case("a_pick_stops_the_loaded_app_whose_room_it_needs")
+
 
 class RuntimeImagesAtTheEndTest(unittest.TestCase):
     """Connected apps Task 2: an app's runtime images (apps_rt.h) are drawn in place, as its package is, so they go with the package,

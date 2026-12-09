@@ -219,6 +219,10 @@ typedef struct {
  * the app"), when there is none, no room or no memory for it. */
 bool apps_ram_load(const char *id, apps_pkg_t *out, char *err, size_t err_len);
 
+/* apps_store_make_room for the RAM store: apps_task_stop_for_room with id's copy and heap, before any package is dropped for its load.
+ * Nothing for an id the store hasn't. */
+void apps_ram_make_room(const char *id);
+
 /* Whether a package of that id is kept. */
 bool apps_ram_has(const char *id);
 

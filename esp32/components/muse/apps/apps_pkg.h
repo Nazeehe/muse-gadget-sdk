@@ -135,9 +135,10 @@
  * - an app is admitted only when free PSRAM holds the files still to be read, its heap and the reserve: the store's load
  *   (apps_store.h), the RAM store's copies (apps_install.h), and every run once the app it replaces has gone (apps_task.h),
  *   when its files are in PSRAM already;
- * - a load beside another app that is loaded (N3: apps_room_beside) is admitted twice before that app is touched: its files
- *   and the reserve must fit now, and its files, its heap and the reserve once the other has gone. The run's admission
- *   above stays the last word.
+ * - a load beside another app that is loaded (N3: apps_room_beside) is admitted twice: its files and the reserve must fit now,
+ *   and its files, its heap and the reserve once the other has gone. A launch that would pass only the second stops the other
+ *   first (apps_store_make_room, apps_task_stop_for_room), before anything of it is loaded; one that fails the second leaves the
+ *   other alone. The run's admission above stays the last word.
  */
 #define APPS_RAM_RESERVE (1024 * 1024)
 #define APPS_MSG_SHORT_OF_MEMORY \

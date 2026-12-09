@@ -202,6 +202,16 @@ void apps_store_sync_alarms(const char *id, const apps_store_name_t *names, int 
  */
 bool apps_store_load(const char *id, apps_pkg_t *pkg, char *err, size_t n);
 
+/*
+ * A launch's first step, before anything of it comes from the apps' heap (the launch's apps_pkg_t, then apps_store_load): when id fits only
+ * once the app that is loaded has ended, that app is stopped first (apps_task_stop_for_room), since the launch would replace it anyway. The
+ * floor (apps_port.h) refuses the apps' blocks while that app holds the room, so this sizes id from its stored copy without them: FLASH
+ * from its manifest, read only to be parsed (the runtime's own floor, apps_port_ctl_alloc), and its files' sizes on the FAT; RAM from its
+ * copy (apps_ram_make_room). Nothing happens when id isn't installed, is quarantined, its manifest can't be read (the load then says why)
+ * or the store isn't ready. The I/O worker's.
+ */
+void apps_store_make_room(const char *id);
+
 /* id's manifest alone (D26: the list's and app.api's), into m (overwritten): its messages_json a block of apps_port_realloc
  * (apps_manifest_clear(m, apps_port_free)). False, with m zeroed, when there is none. */
 bool apps_store_manifest(const char *id, apps_manifest_t *m);
